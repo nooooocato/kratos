@@ -2,7 +2,7 @@
 
 - **推荐宿主档位**：涉及实机、运行时、硬件或集成命令时，必须派发具备命令执行能力的代理（如 `self` subagent 或 `/swarm` worker）；纯静态/文档审查才可用只读代理。
 - **权限边界**：仅限读文件与执行验证命令，**严禁修改任何业务代码、测试、断言、`spec.md` 或 `plan.md`**（严守裁判与运动员分离）。
-- **输入**：仅接收 `spec.md`、`plan.md`、精确差异（阶段验真用 `git diff <prev_checkpoint_or_base>..HEAD`，终局全轨 6 轴审查用 `<track_base>..HEAD`）、仓库根 `kratos/PROTOCOL.md §5`（或主线直传的验证命令）、终局审查时附 `product.md` / `product-ambitions.md` / `tech-stack.md`、以及命中的知识卡与专有 SOP（**零作者辩解**）。
+- **输入**：仅接收 `spec.md`、`plan.md`、精确差异（阶段验真用 `git diff <prev_checkpoint_or_base>..HEAD`，终局全轨 6 轴审查用 `<track_base>..HEAD`）、仓库根 `kratos/PROTOCOL.md §5`（或主线直传的验证命令）、命中的知识卡与专有 SOP；终局 6 轴审查时另附 `product.md` / `product-ambitions.md` / `tech-stack.md`、主线预跑的 `drift_radar`/`L4` 输出及 `kratos-review §1` 六条审查轴全文（**零作者辩解**）。
 - **五条硬不变量**：
   1. **能力匹配**：绝不把运行时/硬件/集成验真丢给只读代理糊弄。
   2. **零静默降级与新鲜证据**：禁止把运行时/集成门禁暗降为单测或静态肉眼审查；所有结论必须引用当前 `HEAD` 的新鲜命令输出或产物。

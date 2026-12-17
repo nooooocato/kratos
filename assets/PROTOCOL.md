@@ -23,8 +23,15 @@
 - **防人类盲签 Double-Check**：凡交人类拍板方案、终局签字、绕圈转向或不可逆删除/回滚，先在最顶部给 **3 行人话摘要**（干完变什么 / 明确放弃或删什么 / 不可逆风险或最大假设）；新会话续推先用 2 行回显当前 Phase 与已签底线。
 - **量化护栏 + 断言锁**：逻辑与契约走红绿 TDD，测外部行为少打 Mock；**测试跑出预期红灯并落盘后即自动锁定，实现阶段未经人类允许不得删改弱化断言**。
 - **绿灯后减法精修（Shape & Fine）**：测试全绿只代表无错；提交前按 `product.md` 品味基线削掉防御性废码、拉平嵌套、顺直命名，复跑 `spec.md` 指定门禁（默认 `L0`–`L2`）全绿。
-- **单次原子提交 + 3 行 Phase 交接快照**：每 Milestone 将代码与 `plan.md` 合一提交（在 commit 正文或 `git notes` 附简洁验证摘要）；每 Phase 末跑干净上下文独立验真（能力匹配、校验层与性能物理隔离、无静默降级、后台进程必清、反断言作弊核查；若宿主无独立子代理须明标 `[同会话降级：未经独立冷审]`），在 `plan.md` 该 Phase 末补 **3 行快照**（核心改动面 / 接口变更 / 下阶段暗坑），取**已验代码 HEAD** 的 `[checkpoint: <7-char-sha>]` 后单独提交 `plan.md`（严禁 `--amend` 已验代码 commit），支持清屏开新会话。中间 Phase 自动推进，Final Phase 须由冷上下文独立执行全轨 6 轴审查后交人类做唯一一次终局签字。
-- **归档提纯与三态代谢（稳态防膨胀）**：Track 完工或废弃后从 `tracks.md` 移出，移入 `archive/<id>/` 并在 L2 `archive/index.md` 补 1 行。同步覆写更新 `product.md` 现状快照（品味基线仅限人类编辑）与 `tech-stack.md`（废弃轨仅补 `REJECTED-`）；本项目有效结论/SOP/脚本分别按概念合并入 `knowledge/`（可带 `anchors: [path]` 供 `[Stale?]` 提醒，仅 Touch-on-Use 刷新本轨触及项）、`guides/` 与 `scripts/`（**跨项目通用工具/避坑 SOP 提示人类可毕业吐出为独立 Skill**），清空 `.work/`。`decisions/ACTIVE.md` **硬上限 <= 15 条（Code Eats Prose）**：已被 CI/测试 100% 机械拦截且报错自解释的规则 → 从 `ACTIVE.md` 移出并以 `GRADUATED-<slug>.md` 归档，**不再复读进 `AGENTS.md`/`tech-stack.md`**；自然过期/被替代条目 → 直接删除（Git 留痕）；仅实证证伪的死胡同 → 归档为 `REJECTED-<slug>.md` 防回摆；满额无过期 → 同类压缩。
+- **单次原子提交与 Phase 冷验交接**：
+  - 每 Milestone 将代码与 `plan.md` 合一提交（在 commit 正文或 `git notes` 附简洁验证摘要）。
+  - 每 Phase 末跑干净上下文独立验真（守 5 不变量：能力匹配、校验与性能物理隔离、无静默降级、后台进程必清、反断言作弊；无独立子代理须明标 `[同会话降级：未经独立冷审]`）。
+  - 验真通过后，在 `plan.md` 该 Phase 末补 **3 行快照**（核心改动面 / 接口变更 / 下阶段暗坑），取**已验代码 HEAD** 的 `[checkpoint: <7-char-sha>]` 后单独提交 `plan.md`（**严禁 `--amend` 已验代码 commit**）。
+  - 中间 Phase 自动推进，Final Phase 须由冷上下文独立执行全轨 6 轴审查后交人类做终局签字。
+- **归档提纯与三态代谢（稳态防膨胀）**：
+  - Track 完工/废弃/替代后**从 `tracks.md` 移出**，移入 `archive/<id>/` 并在 L2 `archive/index.md` 补 1 行（彻底废弃仅补 `REJECTED-`；部分已交付由新轨接棒标 `Superseded` 并结转未结门禁，**不标 `REJECTED-`**）。
+  - 覆写更新 `product.md` 现状快照（品味基线仅限人类编辑）与 `tech-stack.md`；沉淀有效结论/SOP/脚本至 `knowledge/`（可带 `anchors: [path]` 供 `[Stale?]` 提醒，仅 Touch-on-Use 刷新本轨触及项）、`guides/` 与 `scripts/`（**跨项目通用工具/SOP 提示可毕业吐出为独立 Skill**），清空 `.work/`。
+  - `decisions/ACTIVE.md` **硬上限 <= 15 条（Code Eats Prose）**：已被 CI/测试 100% 机械拦截且报错自解释的规则 → 从 `ACTIVE.md` 移出并以 `GRADUATED-<slug>.md` 归档，**不再复读进 `AGENTS.md`/`tech-stack.md`**；自然过期/被替代条目 → 直接删除（Git 留痕）；仅实证证伪的死胡同 → 归档为 `REJECTED-<slug>.md` 防回摆；满额无过期 → 同类压缩。
 
 ## 5. 本项目外部裁判命令（`L0`–`L4`）
 <!-- 由 kratos-setup 填入真实命令；删掉不适用项，不留占位符 -->

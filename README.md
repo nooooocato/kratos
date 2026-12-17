@@ -75,14 +75,15 @@ Master Agent 无需单独装第 8 个厚重技能——只要插件启用，[rul
 2. **L1 懒加载**：只点开当前活跃轨的 `spec.md` / `plan.md`（优先从起始锚点与上阶段 3 行快照切入）、命中的单条决策与 1–2 张知识卡、`product.md`、`tech-stack.md`。`product-ambitions.md` **只在规划与决策时瞄一眼防焊死未来，执行期严禁抢跑**。
 3. **L2 隔离**：日常开发严禁读 `kratos/archive/` 与 `kratos/decisions/archive/`（仅 `drift_radar` 或排查旧否决回摆时扫描）。
 
-### 2. 四张特种兵卡与 `/swarm` 并行编排纪律
+### 2. 五张特种兵卡与 `/swarm` 并行编排纪律
 
 | 角色卡（`<plugin_dir>/references/specialists/`） | 宿主能力要求 | 铁律边界 | 受限宿主降级 |
 | :--- | :--- | :--- | :--- |
 | **`recon.md`**（前置刮研） | 只读代理（`research` / 只读 worker） | 除 `.work/recon.md` 外严禁改任何文件；不给方案建议 | 主理人只读扫完直接落盘 `.work/recon.md` |
 | **`librarian.md`**（知识蒸馏） | 可写代理（`self` / 高事实力 worker） | 仅写 `kratos/knowledge/`；单卡 `<=80` 行标 `[Verified]/[External]`；仅回传路径/标签/等级 | 主理人代写或由只读代理返回正文后主线落盘 |
 | **`toolsmith.md`**（摩擦工具匠） | 可写+可执行代理（`self` / worker，**禁只读**） | 优先在仓根 `.work/tools/` 造探针自测；严禁改业务码；退场保留脚本 | 主理人隔离在 `.work/tools/` 造并自测探针，不改业务码 |
-| **`e2a-verifier.md`**（冷上下文验真） | 可执行代理（运行时门禁**禁只读**） | **严禁改任何代码/测试/spec/plan**；只看冷 `diff`；守 4 不变量；报 `Pass`/`Fail`/`Blocked` | 主理人做无自我辩解的冷 diff 实跑核验，严禁静默降级 |
+| **`e2a-verifier.md`**（冷上下文验真） | 可执行代理（运行时门禁**禁只读**） | **严禁改任何代码/测试/spec/plan**；只看冷 `diff`；守 5 不变量；报 `Pass`/`Fail`/`Blocked` | 主理人做无自我辩解的冷 diff 实跑核验，严禁静默降级 |
+| **`council-rules.md`**（议会注入卡） | 原样注入全部议会席位与追问子代理 | 仓库只读禁重构建、超时 `<=15s/45s`、帖长 `<=30L`、R1 禁读板、`q-<topic>`/`q-blind` 隔离 | 仓外分文件盲写回退，仍守只读与限时边界 |
 
 - **并行铁律**：
   - 规划期（Deep Track）：`recon` 与 `librarian` 可同轮并行派发。
@@ -135,13 +136,15 @@ flowchart TD
     M_PHASE -- "否" --> M_EXEC_MODE
     M_PHASE -- "是" --> M_FINAL{"Final Phase?"}
 
-    M_FINAL -- "否 (中间 Phase)" --> M_E2A["派冷上下文可执行 Sub: e2a-verifier (禁改码, 4不变量, 报 Pass/Fail/Blocked)"]
+    M_FINAL -- "否 (中间 Phase)" --> M_E2A["派冷上下文可执行 Sub: e2a-verifier (禁改码, 5不变量, 报 Pass/Fail/Blocked)"]
     M_E2A -- "Fail (上限2轮修)" --> M_SERIAL
     M_E2A -- "Pass" --> M_SNAP["取已验代码 HEAD SHA 记 checkpoint + 写 3 行交接快照 → 提交 plan.md (默认直推, 偏重才提示清屏)"]
     M_SNAP --> M_EXEC_MODE
 
     M_FINAL -- "是 (直交 Review)" --> M_REVIEW["kratos-review: 热会话先派冷 e2a-verifier + 6轴实证审查 (含并发/资源/安全+L4+SOP) + 顶置3行Double-Check"]
     M_REVIEW --> M_HITL4{{"唯一一次 HITL #4 终局签字: 归档(含可选毕业导出Skill) / 修复 / 仅审 / 逻辑回滚"}}
+    M_HITL4 -- "应用修复" --> M_FIX["Review Fixes: 原子补丁+回归测试 → 复跑门禁+冷 e2a-verifier"]
+    M_FIX --> M_HITL4
     M_HITL4 -- "放行归档" --> M_DISTILL["4步提纯: 覆写product现状 → Touch-on-Use沉淀+仓外毕业Skill → Code-Eats-Prose代谢 → 移出tracks.md入archive/index"]
     M_DISTILL --> M_END(["账本洁净, 交付收官"])
     M_TINY --> M_END

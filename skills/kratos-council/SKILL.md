@@ -15,9 +15,9 @@ description: >-
 3. **中性命题 + 强制放弃清单**：主持人把带倾向的用户提问改写为**中性工程权衡题**；任何进入最终对比的方案都**必须显式回答“删掉哪条旧逻辑 / 放弃什么诉求”**，严禁靠叠加新层假装全都要。
 
 ## 席位与运行形态（以动词分席，零视野盲罩）
-自适应宿主能力：原生 `/swarm`（跨模型家族分配，仅主持人用 `@seat` 唤醒，席位间用反引号互称）→ 并行 subagent → 仓外单代理分文件盲写回退。
+自适应宿主能力：原生 `/swarm`（跨模型家族分配）→ 并行 subagent → 仓外单代理分文件盲写回退。**派发任何席位或追问子代理前，必须将 `<plugin_dir>/references/specialists/council-rules.md` 原样注入其 prompt**（子代理与 `/swarm` worker 不继承本技能，内含禁重构建、超时、帖长上限、`swarm_wait`/`seqs` 翻页与追问防火墙铁律）。
 
-- **`fact-checker`（Round-0，零观点）**：只读扫代码、Git 历史（跑 `drift_radar.py --repo .` 拉取热点、`[Stale?]` 与否决清单）、`kratos/knowledge/` 与 `decisions/ACTIVE.md`，输出仓外证据包（标出 `[KILL_SWITCH_HIT]` / `[GRADUATED_TO_CI]` / `[BOUNCE_BACK]` 语义旧否决回摆），**严禁给任何设计建议**。
+- **`fact-checker`（Round-0，零观点）**：只读扫代码、Git 历史（跑 `drift_radar.py --repo .`，若 `kratos/tracks.md` 记有 `radar_since_sha` 则附 `--since-sha <sha>`，拉取热点、`[Stale?]` 与否决清单）、`kratos/knowledge/` 与 `decisions/ACTIVE.md`，输出仓外证据包（标出 `[KILL_SWITCH_HIT]` / `[GRADUATED_TO_CI]` / `[BOUNCE_BACK]` 语义旧否决回摆），**严禁给任何设计建议**。
 - **`solver-pragmatic`（务实构建）**：基于现有基座与依赖给出最干净的跨层落地解，在仓外验证关键复杂度/内存/接口边界。
 - **`solver-ambitious`（10× 破题）**：挑战隐藏前提——追问哪整层抽象或需求可以直接删掉、合并或重写换取数量级收益。
 - **`red-team`（实证红队）**：不推销自己的方案，专靠反例脚本、状态机推演、极端负载、**6 个月 / 10× 规模长周期熵增与账本膨胀算术**及长期锁死风险**实证打爆**问题空间及提案。
@@ -28,6 +28,6 @@ description: >-
 2. **Round 1（严格盲评）**：三席并行只读证据包，**在发帖前严禁调用 `read_board` 或偷看任何他席发言**；`red-team` 在首轮直击问题空间最致命的物理/架构坑。
 3. **Round 2（按需交锋，上限 2 轮）**：首轮已清晰收敛则直接跳过；否则仅唤醒冲突席位定向交锋，对未实测估算一律标 `Provisional`。
 4. **反和稀泥合成（架构分叉时支持 Mixin & Cook）**：
-   - 向人类呈现：基线与旧账体检 → 对比结论（架构分叉给 `Pragmatic` vs `Ambitious` vs `Mixin & Cook` 对比表，必含**删除旧物与放弃清单**；单一设计审计给分歧点、失稳算术与精准修剪项）→ 原字引用 1–2 句最尖锐的 `red-team` 警告（禁止磨平语气）。
-   - 人类追问新边界或数学极限时，走**干净上下文防火墙（`q-blind`）**：只给原始代码与客观问题，**禁读历史消息板 (`read_board`) 与证据包**，零倾向盲算。
+   - 向人类呈现：基线与旧账体检 → 对比结论（架构分叉给 `Pragmatic` vs `Ambitious` vs `Mixin & Cook` 对比表，必含**删除旧物与放弃清单**；单一设计审计给分歧点、失稳算术与精准修剪项；若落盘范围达 `>= 4` 个独立子系统或 `> 20` 条需求，在定案中直接拆为串行子轨）→ 原字引用 1–2 句最尖锐的 `red-team` 警告（禁止磨平语气）。
+   - 人类追问时走**干净上下文防火墙**（规则见 `council-rules.md`）：追问某候选方案对现有模块的影响用 `q-<topic>`（禁读板，仅给 `<= 15` 行方案摘要 + 原始代码）；追问客观数学极限/状态边界用 `q-blind`（禁读板、证据包与任何方案，零锚定盲算）。
 5. **收口落盘与回流**：仅在人类拍板后，将定案（含明确放弃项与 `Kill-Switch`）写入 `decisions/ACTIVE.md`（同步做 `<= 15` 代谢）及必要知识卡入 `kratos/knowledge/`；被彻底否决的独立备选路线按 `kratos/decisions/archive/REJECTED-<mechanism-slug>.md`（`#` 标题含机制关键词）落档供 `drift_radar` 抓回摆；确认 `git status` 无杂改动并清理全部 worker。若本场议会是在 `kratos-track` 或 `kratos-work` 急刹途中拉起，定案后直接回流原 Track 同步落盘/重对齐 `spec.md` 与 `plan.md`。
