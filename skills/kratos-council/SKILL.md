@@ -16,7 +16,7 @@ description: >-
 
 ## 席位与弹性配席
 自适应宿主能力：原生 `/swarm`（跨模型家族）→ 并行 subagent → 仓外单代理分文件盲写回退。
-- **`fact-checker`（R0 零观点）**：只读扫代码、Git（跑 `drift_radar.py --repo .`，带 `radar_since_sha` 若有）、`knowledge/` 与 `ACTIVE.md`，出仓外证据包并标 `[KILL_SWITCH_HIT]` / `[GRADUATED_TO_CI]` / `[BOUNCE_BACK]`，不给设计建议。
+- **`fact-checker`（R0 零观点）**：只读扫代码、Git（跑 `drift_radar.py --repo .`，带 `radar_since_sha` 若有）、`knowledge/` 与 `ACTIVE.md`，出仓外证据包并标 `[KILL_SWITCH_HIT]` / `[GRADUATED_TO_CI]` / `[BOUNCE_BACK]`，不给设计建议。首选carbon med
 - **`solver-pragmatic`（务实构建）**：基于现有基座给最干净的跨层解，仓外验关键边界。
 - **`solver-ambitious`（10× 破题）**：挑战隐藏前提，追问哪整层抽象或需求可直接删、合、重写换数量级收益。
 - **`red-team`（实证红队）**：不推销方案，专靠反例脚本、状态机推演、极端负载与 **6 个月 / 10× 规模长周期熵增算术**实证打爆问题空间与提案。
