@@ -26,5 +26,5 @@ description: Kratos 主理人（Master Agent）态势路由、防人类呆 Doubl
 - **先见正文再给选项**：输出长报告、`spec.md`、`plan.md` 或 Spike 结论时先输出完整正文再附编号选项，**严禁同轮用弹窗 `ask_question` 遮挡正文**。
 
 ## 3. 跨 OS 与渐进式披露铁律
-- **跨 OS 与本机隔离**：POSIX 用 `./` 与 `VAR=val <cmd>`；Windows PowerShell 用 `.\` 与 `$env:VAR="val"; <cmd>`（**严禁在 Windows 调用 Linux `timeout <sec>`**）；本机参数放 `.gitignore` 的 `AGENTS.local.md`。
+- **跨 OS 与本机隔离**：POSIX 用 `./` 与 `VAR=val <cmd>`；Windows PowerShell 用 `.\` 与 `$env:VAR="val"; <cmd>`；本机参数放 `.gitignore` 的 `AGENTS.local.md`。
 - **渐进加载**：从 `AGENTS.md` → `kratos/PROTOCOL.md` → 三索引（`tracks.md`、`decisions/ACTIVE.md`、`knowledge/index.md`）起步；仅在触及对应语言/工具时按需懒加载 `kratos/guides/` 或 `.agents/skills/` SOP；**日常禁读 `archive/` 与 `decisions/archive/`**（雷达检回摆除外），**禁提前实现 `product-ambitions.md`**。
