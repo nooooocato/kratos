@@ -5,51 +5,41 @@ description: >-
   不用于日常开发推进或新建轨道。
 ---
 
-# Kratos Review（6 轴首席级实证审查 + 归档提纯与 Skill 毕业出口）
+# Kratos Review（6 轴实证审查 + 归档提纯与逻辑回滚）
 
-**核心反模式**：用固定模板凑字数提空洞“风格建议”，放过并发/泄漏硬伤，或让项目知识与工具只进不出、越积越臭。
+**核心反模式**：用固定模板凑空洞风格建议、放过并发/泄漏硬伤，或让知识与工具只增不减。
 
-## 1. 6 轴实证审查（彻底裁运分离，严禁作者热会话自审）
-- **适用范围分流**：彻底废弃轨跳过本节直走 §3.4；部分交付由新轨接棒的 `Superseded` 替代轨仅对**保留在主干的已交付提交**做聚焦冷审，确认无硬伤后再升 `[Live]` 并结转未结门禁。
-- **冷审隔离与主线分工**：
-  - 主线先零请示定位活跃/刚完结 Track（或指定 commit 范围），刷新已配置的 `L4` 结构/覆盖率雷达并跑一次 `python <plugin_dir>/scripts/drift_radar.py --repo .`（若 `kratos/tracks.md` 记有 `radar_since_sha` 则附 `--since-sha <sha>`；`exit 2=STAT_OUTLIER` 非脚本报错；留意本轨触及的 `[Stale?]` 知识卡；无脚本则查近 14 天 `git log --oneline`）。
-  - **若本轮承接自刚写完代码的作者热会话（如 `kratos-work` Final Phase 直交），禁止热会话自审第 1–5 轴**：必须把全轨 `<track_base>..HEAD` 精确 diff、`spec.md`、`plan.md`、`product.md`、`product-ambitions.md`、`tech-stack.md`、按改动面命中的 `guides/`/`.agents/skills/` SOP、上述 `L4`/雷达输出、验证命令及**下方 6 条审查轴全文**（零作者辩解）整体委托给独立干净上下文子代理（按 `<plugin_dir>/references/specialists/e2a-verifier.md`）执行并合入报告。
-  - 若系人类新开干净会话直接调用 `kratos-review`，当前会话本身即为冷裁判可直接执行；若宿主无独立子代理，必须在报告首行显式标 `[同会话降级：未经独立冷审]`。
+## 1. 6 轴实证审查（裁运分离）
+- **范围分流**：彻底废弃轨跳过本节直走 §3.4；部分交付由新轨接棒的 `Superseded` 替代轨仅冷审保留在主干的已交付提交。
+- **冷审隔离**：
+  - 主线先定位 Track（或指定范围），预跑 `L4` 雷达（若配置）与 `python <plugin_dir>/scripts/drift_radar.py --repo .`（带 `radar_since_sha` 若有，留意触及的 `[Stale?]` 卡）。
+  - **若承接自作者热会话（如 `kratos-work` Final Phase），严禁自审**：将全轨 `<track_base>..HEAD`、`spec/plan/product/product-ambitions/tech-stack`、命中 SOP、`L4`/雷达输出、验证命令及下方 6 轴全文（零作者辩解）整体委托给冷上下文 `e2a-verifier.md`。
+  - 人类新开冷窗调用则当前会话可直接执行。
 
-沿以下 6 条轴核验：
-1. **契约与放弃清单**：`spec.md` 的必保项、数值预算、外部裁判是否全数实测通过？有没有偷跑 `product-ambitions.md` 或越界实现放弃项？
-2. **Zero Bonsai 闭环**：严查 `0`-caller 空架子、未清理的旧路径/兼容垫片、不同步的影子状态。
-3. **边界与结构健康**：核查 `tech-stack.md` 模块依赖、序列化/接口一致性、重复度、`L4` 覆盖率与热点，以及 `>=1,000L` 有状态控制器是否未先抽纯求解器就堆新分支（不按行数盲拆纯表/编解码器）。
-4. **正确性、并发、资源与安全边界**：严查线程所有权、锁/环形缓冲/句柄/堆外内存泄漏、异常与重试边界、输入与密钥安全，以及是否违反已挂载的语言/工具专有 SOP。
-5. **品味与反代码暗话（Shape & Fine）**：对照 `product.md` 品味基线，揪出为了过测硬堆的防御性废码、脆 Mock、晦涩缩写/炫技抽象或含糊报错。
-6. **外部裁判实跑与反断言作弊**：确认冷裁判实跑了命中的 `L0`–`L3` 外部命令、核查 `git diff` 无擅自弱化断言或跳过用例，且性能数据绝非在重校验层下测得（若查出实证缺陷，直接带证据写入报告交人类选「应用修复」，严禁私自热修）。
+沿 6 条轴核验：
+1. **契约与放弃清单**：必保项、数值预算与外部裁判是否全数实测通过，有无偷跑 `product-ambitions` 或越界实现放弃项。
+2. **Zero Bonsai**：有无 `0`-caller 空壳、残留旧路径/兼容垫片或不同步影子状态。
+3. **边界与结构健康**：核查 `tech-stack.md` 模块依赖、接口/序列化一致性、重复度与 `L4` 覆盖率/热点。
+4. **正确性、并发、资源与安全**：线程所有权、锁/句柄/内存泄漏、异常与重试边界、输入与密钥安全，以及是否遵守已挂专有 SOP。
+5. **品味与反代码暗话**：对照 `product.md` 揪出防御性废码、脆 Mock、晦涩缩写、炫技抽象或含糊报错。
+6. **外部裁判实跑与反作弊**：确认冷裁判实跑了命中门禁、`git diff` 无擅自弱化断言或跳过用例、性能未在重校验层下测得（查出缺陷仅带证据入报告，**严禁私自热修**）。
 
-## 2. 防人类呆汇报铁律（不规定死模板，只锁死真假分离与 10 秒可读）
-- **顶部先给 3 行人话 Double-Check**：(1) 本次交付真正改了什么；(2) 仍存在的实证缺陷或未验证项（无则明写 0）；(3) 放行后将归档/删改/代谢什么（**若本轨产出了可跨项目复用的通用工具或避坑 SOP，直接在此并列标出候选毕业 Skill 名称，供人类同轮一次拍板，免多一轮打断**）。
-- **实证缺陷**与**未证实担忧**物理分开：每条缺陷必须给出精确 `file:line`、可复现反例/失败输出或实测指标；没有证据的猜想绝不混进缺陷数。
-- **先见正文再问处置**：完整输出结论后，在末尾给简短编号选项（应用修复 / 仅审不改 / 逻辑回滚 / 放行归档与提纯 [含可选毕业导出 Skill]），不弹同轮遮挡弹窗。
-- **「应用修复」复验闭环**：人类选「应用修复」时，须在 `plan.md` 追加 `## Phase: Review Fixes`，原子提交补丁与回归测试，**复跑命中门禁并对修复 diff 补跑冷 `e2a-verifier` 通过后，刷新顶置 3 行摘要重交人类拍板放行（HITL #4）**，再进入 §3 归档（严禁热会话改完直接跳过复验或绕过放行签字）。
-- **人类豁免留痕**：若人类明示豁免某非阻塞缺陷直接放行或仅审不改，须将豁免原因与范围写入 `git notes`，防跨会话复审重复告警。
+## 2. 汇报、应用修复与豁免留痕
+- **顶置人话 Double-Check**（见 `PROTOCOL.md §4`）：点明真实改动、实证缺陷数（无则写 0）、归档将删改/代谢项，以及候选可跨项目毕业的通用 Skill 名（同轮一次拍板）。
+- **真假物理分离**：实证缺陷须带 `file:line`、复现反例或失败输出；未证实担忧单列，绝不混入缺陷数。完整输出正文后再给处置选项（应用修复 / 仅审不改 / 逻辑回滚 / 放行归档）。
+- **「应用修复」闭环**：追加 `## Phase: Review Fixes` 原子提交补丁与回归测试，**复跑门禁并对修复 diff 补跑冷 `e2a-verifier` 通过后，刷新顶置摘要重交人类拍板放行（HITL #4）**，再进 §3。
+- **人类豁免留痕**：人类明示豁免某非阻塞项时，将原因与范围记入 `git notes` 防后续复报。
 
-## 3. 归档反向提纯、内外资产分流与代谢（HITL #4 收口）
-人类签字放行后，归档**禁止只做文件夹搬家**，必须一次走完四步提纯：
-1. **回写现实基座**：同步覆写更新 `kratos/product.md` 现状能力地图（已落地项升为 `[Live]`，**严禁按 Track 流水账追加**；审查中发现的新审美偏好仅可向人类提议，**未经人类编辑或明确同意严禁模型自动增删/压缩品味基线**）与 `kratos/tech-stack.md`（依赖或机器难检边界变化）。
-2. **知识、SOP 与工具的内外分流（Touch-on-Use，禁全仓盘点）**：
-   - **仅本项目有效**：领域实证派 `<plugin_dir>/references/specialists/librarian.md` 按领域概念合并入 `kratos/knowledge/`（可带 `anchors: [path]`）；**仅刷新或清理本轨实际触及的 `[Stale?]` 知识卡与旧 SOP，严禁借 Review 做全仓盘点**。项目专属纯文档语言/发版/排障 SOP 写入 `kratos/guides/<topic>.md` 并**同步在 `AGENTS.md` 挂一行路径与触发时机**（带脚本的宿主自动发现工具闭环放 `.agents/skills/`）；`.work/tools/`（及 Toolsmith 标明的测试辅助脚本）中有长期价值的转正移入仓库 `scripts/`，其余清理并清空仓库根 `.work/`。
-   - **跨项目通用（毕业吐出出口）**：若人类在 HITL #4 一并同意将候选通用工具 CLI / 排障 SOP 毕业导出，剥离本项目私有路径与业务假设，提纯为独立 `<name>/SKILL.md`（可附零依赖脚本；若已安装 `agentic-core` 与 `skill-taste` 则直接参照其标准，否则守“短利无废话 + 零私有假设 + 干净上下文冷测”）输出到人类指定目录（如 `~/.gemini/config/skills/` 或独立仓库）。
-3. **决策三态代谢（`ACTIVE.md` 硬上限 `<= 15` + Code Eats Prose）**：
-   - 新形成的跨轨长期契约按需补录；若某条 `ACTIVE.md` 规则反复被踩且可机械检查，在后续微修或下轨优先转成 Linter 规则或架构单测后再毕业（不在已签字的归档提交里夹带未经冷审的新代码）。
-   - **已入 CI/测试 100% 机械拦截且报错自解释的规则**：直接从 `ACTIVE.md` 移出并以 `decisions/archive/GRADUATED-<slug>.md` 归档，**不再复读抄进 `AGENTS.md`/`tech-stack.md`**（仅机器难检的跨模块约定落 `tech-stack.md`）。
-   - **自然过期或被覆盖但非死胡同的条目**：直接从 `ACTIVE.md` 删除（Git 留痕，不占归档表）；**仅实证证伪的死胡同**归档为 `decisions/archive/REJECTED-<slug>.md`（`#` 标题含机制关键词）防回摆；超上限无过期的合并同类项压缩。
-4. **搬移与提交（含废弃轨 / 替代轨收口）**：
-   - 将 `kratos/tracks/<id>/` 移入 `kratos/archive/<id>/`，**从 `kratos/tracks.md` 移除该行并在 L2 `kratos/archive/index.md` 补 1 行**。
-   - **彻底废弃轨**：跳过 `product.md` 升 `[Live]`，仅补 `REJECTED-` 归档并清空 `.work/`。
-   - **部分已交付、后继轨接棒的替代轨**：标 `Superseded -> <next_id>`，保留已落地能力为 `[Live]` 并将未结门禁显式结转给后继轨，**严禁误标 `REJECTED-` 污染雷达**。
-   - 单次提交 `chore(kratos): archive '<id>' and distill context`。
+## 3. 归档提纯与代谢（HITL #4 放行后，规则见 `PROTOCOL.md §4`）
+1. **回写现实基座**：覆写 `product.md` 现状能力地图（**品味基线仅提议，未经人类编辑或同意绝不自动改**），更新 `tech-stack.md` 真实依赖或边界变化。
+2. **内外资产分流（Touch-on-Use，不做全仓盘点）**：
+   - 本项目有效：派 `librarian.md` 按概念合入 `knowledge/`，仅刷新/清理本轨触及的 `[Stale?]` 卡与旧 SOP；专有文档 SOP 入 `kratos/guides/` 并挂 `AGENTS.md`（工具闭环入 `.agents/skills/`）；长期脚本从 `.work/tools/` 转正入 `scripts/`，清空 `.work/`。
+   - 跨项目通用：人类同意毕业导出时，剥离私有路径与业务假设，提纯为独立 `<name>/SKILL.md`（可参照 `agentic-core` 与 `skill-taste`）输出至指定目录。
+3. **决策三态代谢**：按 `PROTOCOL.md §4` 守 `ACTIVE.md <= 15` 与 **Code Eats Prose**；反复被踩且可机械检查的规则建议在后续微修/下轨先转成 Linter 或单测再毕业，不在已签字归档提交里夹带新代码。
+4. **搬移提交**：将 `kratos/tracks/<id>/` 移入 `kratos/archive/<id>/`，从 `tracks.md` 移除并在 `archive/index.md` 补 1 行（彻底废弃跳过 `product.md` 现状回写、仅补 `REJECTED-`；部分交付接棒标 `Superseded -> <next_id>` 保 `[Live]` 结转门禁、**不标 `REJECTED-`**），提交 `chore(kratos): archive '<id>' and distill context`。
 
 ## 4. 干净逻辑回滚（按需触发）
-当人类选择回滚某 Milestone/Phase/Track 时：
-- **精准定位**：用 `git log` 与 `plan.md` `[checkpoint]` 锁定提交范围（若因 rebase 产生幽灵 SHA，改按 commit subject / `git log -S` 反查），并识别 merge commit 与后续依赖改动。
-- **顶部先给 3 行防呆确认**：(1) 将回退哪些提交及顺序；(2) 影响哪些文件及是否牵连 merge/后续依赖；(3) 是否会丢未提交改动，以及**目标提交是否已 push 到共享远端**。
-- **安全执行**：优先按**时间逆序**执行非破坏性 `git revert`（遇 merge commit 须显式确认 `-m 1` 主线）；仅获人类明确同意且核清共享远端影响后才允许破坏性 `reset`。
-- **账本同步与验干净**：同步还原 `plan.md` / `tracks.md` 状态并**清除已回滚 Phase 失效的 `[checkpoint: <sha>]` 标记**（防后续 `kratos-work` 拿错 `diff` 基准），复跑 `L0` 确认仓库干净。
+- 结合 `git log` 与 `plan.md` `[checkpoint]` 精准锁定提交范围（留意 rebase/merge 与后续依赖）。
+- 顶置人话 Double-Check 亮明回退提交、影响文件、未提交改动风险及**目标提交是否已 push 到共享远端**。
+- 默认按时间逆序执行非破坏性 `git revert`；仅获人类明确同意且核清远端影响才做破坏性 `reset`。
+- 同步还原 `plan.md` / `tracks.md` 并**清除已回滚 Phase 失效的 `[checkpoint]`**，复跑 `L0` 确认仓库干净。
