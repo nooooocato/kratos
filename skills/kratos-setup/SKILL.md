@@ -16,8 +16,8 @@ description: >-
 ## 2. 一轮人类定调（Human-in-the-Loop #1）
 输出一份精炼的播种草案，重点让人类拍板三件事（老项目直接基于代码事实给出推荐值）：
 1. **`product.md` vs `product-ambitions.md` 切线**：哪些是当下 `[Live]` 与 5–10 条人话品味基线，哪些压进 `product-ambitions.md` 严禁当期抢跑。
-2. **模块硬边界与真实外部裁判命令（`L0`–`L4`）**：只填当前仓库真实可跑的命令；若新仓或老仓尚未配齐该语言的基础 Formatter/Linter，直接推荐主流工具并在人类同意后于落盘阶段顺手配好挂进 `L2`（守 `Code Eats Prose`，把格式与机械规则交给工具而非写进文档），确实不适用的层级直接删除。
-3. **首批知识卡与专有 SOP（按需，禁预铺废话）**：绝不预铺通用语言语法指南；仅当项目存在高壁垒领域背景、专有工具链闭环或发版红线时，确认是否顺手派 `<plugin_dir>/references/specialists/librarian.md` 沉淀 1–3 张知识卡入 `kratos/knowledge/`，或按需创建纯文档 SOP `kratos/guides/<topic>.md`（同步在 `AGENTS.md` 挂一行路径与触发时机）/ 宿主工具 Skill `.agents/skills/`。
+2. **模块硬边界与真实外部裁判命令（`L0`–`L4`）**：只填当前仓库真实可跑的命令；若新仓或老仓尚未配齐该语言的严格版 Formatter/Linter 与编译器版本锁（如 `--release 25`、`CMAKE_CXX_STANDARD 23`、`-Werror`/`modernize-*`/`strict` 等），直接推荐并经人类同意后在落盘阶段配好挂进 `L2`（守 `Code Eats Prose`，把格式与机械规则交给工具而非写进文档），确实不适用的层级直接删除。
+3. **首批知识卡与专有 SOP（按需，禁预铺格式八股）**：绝不预铺缩进/命名类通用语法手册；但当项目需钉死特定语言版本的现代特性（如 15–25 行「新特性 vs 禁退化老写法」对照卡，对抗模型向旧语料退化），或存在高壁垒领域背景、专有工具链闭环与发版红线时，确认是否顺手派 `<plugin_dir>/references/specialists/librarian.md` 沉淀 1–3 张知识卡入 `kratos/knowledge/`，或创建精炼 SOP `kratos/guides/<topic>.md`（同步在 `AGENTS.md` 挂一行路径与触发时机）/ 宿主工具 Skill `.agents/skills/`。
 - 呈现播种草案时，顶部先给 **3 行人话 Double-Check**（接入后会写入哪些目录 / 明确不改哪些旧文件 / 需人类确认的现状与野心切线）。
 
 ## 3. 落盘与验收
