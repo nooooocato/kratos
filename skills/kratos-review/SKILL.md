@@ -30,7 +30,7 @@ description: >-
 2. **知识、SOP 与工具的内外分流（Touch-on-Use，禁全仓盘点）**：
    - **仅本项目有效**：领域实证派 `<plugin_dir>/references/specialists/librarian.md` 按领域概念合并入 `kratos/knowledge/`（可带 `anchors: [path]`）；**仅刷新或清理本轨实际触及的 `[Stale?]` 知识卡与旧 SOP，严禁借 Review 做全仓盘点**。项目专属纯文档语言/发版/排障 SOP 写入 `kratos/guides/<topic>.md` 并**同步在 `AGENTS.md` 挂一行路径与触发时机**（带脚本的宿主自动发现工具闭环放 `.agents/skills/`）；`.work/tools/`（及 Toolsmith 标明的测试辅助脚本）中有长期价值的转正移入仓库 `scripts/`，其余清理并清空仓库根 `.work/`。
    - **跨项目通用（毕业吐出出口）**：若人类在 HITL #4 一并同意将候选通用工具 CLI / 排障 SOP 毕业导出，剥离本项目私有路径与业务假设，提纯为独立 `<name>/SKILL.md`（可附零依赖脚本；若已安装 `agentic-core` 与 `skill-taste` 则直接参照其标准，否则守“短利无废话 + 零私有假设 + 干净上下文冷测”）输出到人类指定目录（如 `~/.gemini/config/skills/` 或独立仓库）。
-3. **决策三态代谢（`ACTIVE.md` 硬上限 `<= 15` + Code Eats Prose）**：新形成的跨轨长期契约按需补录；**已被测试/CI 100% 机械拦截且报错自解释的规则直接从 `ACTIVE.md` 移出并以 `decisions/archive/GRADUATED-<slug>.md` 归档，不再复读抄进 `AGENTS.md`/`tech-stack.md`**（仅机器难检的跨模块约定才落 `tech-stack.md`）；自然过期或被覆盖但非死胡同的条目**直接从 `ACTIVE.md` 删除**（Git 留痕，不占归档表）；仅**实证证伪的死胡同**归档为 `decisions/archive/REJECTED-<slug>.md`（`#` 标题含机制关键词）防回摆；超上限无过期的合并同类项压缩。
+3. **决策三态代谢（`ACTIVE.md` 硬上限 `<= 15` + Code Eats Prose）**：新形成的跨轨长期契约按需补录；若某条 `ACTIVE.md` 规则反复被踩且可机械检查，优先转成 Linter 规则或架构单测再毕业；**已被测试/CI 100% 机械拦截且报错自解释的规则直接从 `ACTIVE.md` 移出并以 `decisions/archive/GRADUATED-<slug>.md` 归档，不再复读抄进 `AGENTS.md`/`tech-stack.md`**（仅机器难检的跨模块约定才落 `tech-stack.md`）；自然过期或被覆盖但非死胡同的条目**直接从 `ACTIVE.md` 删除**（Git 留痕，不占归档表）；仅**实证证伪的死胡同**归档为 `decisions/archive/REJECTED-<slug>.md`（`#` 标题含机制关键词）防回摆；超上限无过期的合并同类项压缩。
 4. **搬移与提交（含废弃轨收口）**：将 `kratos/tracks/<id>/` 移入 `kratos/archive/<id>/`（若系中途废弃轨，跳过 `product.md` 升 Live，仅补 `REJECTED-` 归档并清空 `.work/`），**从 `kratos/tracks.md` 移除该行并在 L2 `kratos/archive/index.md` 补 1 行**，单次提交 `chore(kratos): archive '<id>' and distill context`。
 
 ## 4. 干净逻辑回滚（按需触发）
