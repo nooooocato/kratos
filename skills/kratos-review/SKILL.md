@@ -12,8 +12,8 @@ description: >-
 ## 1. 6 轴实证审查（裁运分离）
 - **范围分流**：彻底废弃轨跳过本节直走 §3.4；部分交付由新轨接棒的 `Superseded` 替代轨仅冷审保留在主干的已交付提交。
 - **冷审隔离**：
-  - 主线先定位 Track（或指定范围），预跑 `L4` 雷达（若已配置）、`python <plugin_dir>/scripts/verify_scope.py --repo . --base <track_base>`（零词表，按提示/本仓技术栈填探针参数；`exit 2 = ATTENTION` 非报错）与 `python <plugin_dir>/scripts/drift_radar.py --repo .`（带 `radar_since_sha` 若有，留意触及的 `[Stale?]` 卡）；`L2`–`L4` 仍为 `[待骨架轨补齐]` 或缺失且未标 `不适用` 者一律记入未覆盖盲区。
-  - **若承接自作者热会话（如 `kratos-work` Final Phase），严禁自审**：将全轨 `<track_base>..HEAD`、`spec/plan/product/product-ambitions/tech-stack`、命中 SOP、`L4`/`verify_scope`/雷达输出、验证命令及下方 6 轴全文（零作者辩解）整体委托给冷上下文 `e2a-verifier.md`。
+  - 主线先定位 Track（或指定范围），预跑 `L4` 雷达（若已配置）与 `python <plugin_dir>/scripts/drift_radar.py --repo .`（带 `radar_since_sha` 若有，留意触及的 `[Stale?]` 卡）；`verify_scope.py` 由冷审查者亲自按本仓技术栈填参执行，禁由作者热会话预跑喂入；`L2`–`L4` 仍为 `[待骨架轨补齐]` 或缺失且未标 `不适用` 者一律记入未覆盖盲区。
+  - **若承接自作者热会话（如 `kratos-work` Final Phase），严禁自审**：将全轨 `<track_base>..HEAD`、`spec/plan/product/product-ambitions/tech-stack`、命中 SOP、`L4`/雷达输出、验证命令及下方 6 轴全文（零作者辩解）整体委托给冷上下文 `e2a-verifier.md`。
   - 人类新开冷窗调用则当前会话可直接执行。
 
 沿 6 条轴核验：

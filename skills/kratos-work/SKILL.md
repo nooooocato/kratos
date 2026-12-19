@@ -25,6 +25,6 @@ description: >-
 
 ## 3. Phase 完结：冷验交接与终局转 Review
 1. **中间 Phase**：
-   - 派独立干净上下文按 `<plugin_dir>/references/specialists/e2a-verifier.md` 验真（修缺陷最多 2 轮，仍不过带证据上报人类）；若需大幅返工则追加子 Phase 或封轨另起。
-   - 通过后取**最后一次已验代码 commit** 的 7 位 SHA，在 `plan.md` 该 Phase 末补简洁交接快照（改动面 / 接口变化 / 下阶段暗坑）与 `[checkpoint: <sha>]`，单独提交 `plan.md`（**严禁 `--amend` 已验代码 commit**）。默认直接推进下一 Phase，上下文偏重时再提示清屏开新窗。
+   - 派独立干净上下文按 `<plugin_dir>/references/specialists/e2a-verifier.md` 验真（遇 `Fail` 修缺陷最多 2 轮，仍不过或判 `Blocked` 均带证据上报人类校准）；若需大幅返工则追加子 Phase 或封轨另起。
+   - 通过后取**最后一次已验代码 commit** 的 7 位 SHA，在 `plan.md` 该 Phase 末补简洁交接快照（改动面 / 接口变化 / 下阶段暗坑）、持久证据锚点（命令/退出码与 1 行摘要）与 `[checkpoint: <sha>]`，单独提交 `plan.md`（**严禁 `--amend` 已验代码 commit**）。默认直接推进下一 Phase，上下文偏重时再提示清屏开新窗。
 2. **Final Phase**：直接切入 `kratos-review`，由独立冷上下文完成全轨 6 轴审查并交人类终局签字。

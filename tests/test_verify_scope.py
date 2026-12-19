@@ -64,23 +64,35 @@ class ZeroWordlistVerifyScopeTests(unittest.TestCase):
                 },
                 "feat: vue + rust",
             )
-            # Without patterns: pure facts + extension summary + actionable hints, exit 0
+            # Without patterns: pure facts + extension summary + actionable hints, exit 0, FACTS_ONLY
             proc = run_scope(repo, "--base", base)
             self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertIn("FACTS_ONLY", proc.stdout)
+            self.assertNotIn("STATUS: CLEAN", proc.stdout)
+            self.assertIn("Probes:", proc.stdout)
             self.assertIn("--test-glob", proc.stdout)
             self.assertIn("--interactive", proc.stdout)
             self.assertIn("--guard", proc.stdout)
             self.assertIn(".vue", proc.stdout)
             self.assertIn(".rs", proc.stdout)
 
-            # JSON output exposes hints and zero hardcoded red flags
+            # JSON output exposes FACTS_ONLY, probes, hints and zero hardcoded red flags
             jproc = run_scope(repo, "--base", base, "--json")
             self.assertEqual(jproc.returncode, 0, jproc.stderr)
             data = json.loads(jproc.stdout)
-            self.assertEqual(data["status"], "CLEAN")
+            self.assertEqual(data["status"], "FACTS_ONLY")
             self.assertEqual(data["red_flags"], [])
             self.assertEqual(data["interactive_hits"], [])
+            self.assertEqual(data["probes"]["guard"], [])
             self.assertTrue(len(data["hints"]) >= 1)
+
+            # --ignore-glob "*" cannot silently whitewash: echoes probe + ignored count + FACTS_ONLY
+            ig = run_scope(repo, "--base", base, "--ignore-glob", "*", "--json")
+            self.assertEqual(ig.returncode, 0, ig.stderr)
+            ig_data = json.loads(ig.stdout)
+            self.assertEqual(ig_data["status"], "FACTS_ONLY")
+            self.assertEqual(ig_data["probes"]["ignore_glob"], ["*"])
+            self.assertEqual(ig_data["counts"]["ignored"], 2)
 
             # --no-hints silences hints
             nh = run_scope(repo, "--base", base, "--no-hints")
@@ -199,6 +211,483 @@ class ZeroWordlistVerifyScopeTests(unittest.TestCase):
             bad_base = run_scope(repo, "--base", "deadbeef999999")
             self.assertEqual(bad_base.returncode, 1)
             self.assertIn("Next:", bad_base.stderr)
+
+    def test_first_commit_repo_uses_full_empty_tree_sha(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            commit_files(
+                repo,
+                {"README.md": "hello\n", "src/main.rs": "fn main() {}\n"},
+                "initial commit",
+            )
+            proc = run_scope(repo, "--json")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["status"], "FACTS_ONLY")
+            self.assertEqual(data["counts"]["total_files"], 2)
+
+    def test_non_ascii_paths_and_mnemonic_prefix_config(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            run_git(repo, "config", "diff.mnemonicPrefix", "true")
+            run_git(repo, "config", "core.quotepath", "true")
+            base = commit_files(
+                repo,
+                {
+                    "tests/中文用例.test.ts": "expect(1).toBe(1);\nexpect(2).toBe(2);\n",
+                    "src/界面.vue": "<template><div>init</div></template>\n",
+                },
+                "init",
+            )
+            commit_files(
+                repo,
+                {
+                    "tests/中文用例.test.ts": "expect(1).toBe(1);\n",
+                    "src/界面.vue": "<button @click=\"save\">保存</button>\n// todo!(\"x\")\n",
+                },
+                "feat: cjk edits",
+            )
+            proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--test-glob",
+                "tests/*",
+                "--interactive",
+                "@click",
+                "--guard",
+                "todo!(",
+                "--assert",
+                "expect(",
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(len(data["interactive_hits"]), 1)
+            self.assertEqual(data["interactive_hits"][0]["file"], "src/界面.vue")
+            flag_pairs = {(f["type"], f["file"]) for f in data["red_flags"]}
+            self.assertIn(("ASSERTION_DROP", "tests/中文用例.test.ts"), flag_pairs)
+            self.assertIn(("GUARD_HIT", "src/界面.vue"), flag_pairs)
+
+    def test_diff_header_injection_cannot_bypass_hunk_tracking(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(repo, {"src/trick.rs": "fn ok() {}\n"}, "init")
+            commit_files(
+                repo,
+                {
+                    "src/trick.rs": (
+                        "fn ok() {\n"
+                        "    let s = \"++ b/fake.rs\";\n"
+                        "++ b/fake.rs\n"
+                        "    #[ignore]\n"
+                        "    todo!(\"hidden\");\n"
+                        "}\n"
+                    )
+                },
+                "sneaky diff header line",
+            )
+            proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--guard",
+                "#[ignore]",
+                "--guard",
+                "todo!(",
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            hits = [(f["file"], f["line"], f["pattern"]) for f in data["red_flags"]]
+            self.assertEqual(
+                hits,
+                [
+                    ("src/trick.rs", 4, "#[ignore]"),
+                    ("src/trick.rs", 5, "todo!("),
+                ],
+            )
+
+    def test_commented_out_assertions_caught_while_rust_attribute_counted(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(
+                repo,
+                {
+                    "tests/a.test.ts": "expect(1).toBe(1);\nexpect(2).toBe(2);\n",
+                    "tests/b_test.py": "assert x == 1\n",
+                    "tests/c_test.rs": "#[should_panic]\nfn p() { assert_eq!(1, 1); }\n",
+                },
+                "init",
+            )
+            commit_files(
+                repo,
+                {
+                    "tests/a.test.ts": "expect(1).toBe(1);\n// expect(2).toBe(2);\n",
+                    "tests/b_test.py": "# assert x == 1\npass\n",
+                    "tests/c_test.rs": "#[should_panic]\nfn p() { assert_eq!(2, 2); }\n",
+                },
+                "comment out assertions",
+            )
+            proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--test-glob",
+                "tests/*",
+                "--assert",
+                "expect(",
+                "--assert",
+                "assert",
+                "--assert",
+                "#[should_panic]",
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            dropped = {f["file"] for f in data["red_flags"] if f["type"] == "ASSERTION_DROP"}
+            self.assertEqual(dropped, {"tests/a.test.ts", "tests/b_test.py"})
+
+    def test_empty_patterns_rejected_and_overlapping_assert_not_double_counted(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(
+                repo,
+                {"tests/a_test.rs": "assert_eq!(1, 1); assert_eq!(2, 2);\n"},
+                "init",
+            )
+            commit_files(
+                repo,
+                {"tests/a_test.rs": "assert_eq!(1, 1);\n"},
+                "drop one assert_eq",
+            )
+
+            for bad_args in [
+                ("--guard", ""),
+                ("--assert", "re:"),
+                ("--assert", "re:a*"),
+            ]:
+                p = run_scope(repo, "--base", base, *bad_args)
+                self.assertEqual(p.returncode, 1, f"expected exit 1 for {bad_args}: {p.stdout}")
+                self.assertIn("Next:", p.stderr)
+
+            proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--test-glob",
+                "tests/*",
+                "--assert",
+                "assert",
+                "--assert",
+                "assert_eq!",
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(len(data["red_flags"]), 1)
+            self.assertIn("(-2 / +1)", data["red_flags"][0]["detail"])
+
+    def test_worktree_scans_untracked_files_and_rejects_base_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            commit_files(repo, {"README.md": "init\n"}, "init")
+            untracked = repo / "src" / "new_btn.vue"
+            untracked.parent.mkdir(parents=True, exist_ok=True)
+            untracked.write_text("<button @click=\"run\">Go</button>\n// todo!(\"wip\")\n", encoding="utf-8")
+
+            conflict = run_scope(repo, "--worktree", "--base", "HEAD")
+            self.assertEqual(conflict.returncode, 1)
+            self.assertIn("Next:", conflict.stderr)
+
+            proc = run_scope(
+                repo,
+                "--worktree",
+                "--interactive",
+                "@click",
+                "--guard",
+                "todo!(",
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertIn("src/new_btn.vue", data["non_test_files"])
+            self.assertEqual(len(data["interactive_hits"]), 1)
+            self.assertEqual(data["interactive_hits"][0]["file"], "src/new_btn.vue")
+            self.assertEqual(len(data["red_flags"]), 1)
+            self.assertEqual(data["red_flags"][0]["file"], "src/new_btn.vue")
+
+    def test_case_sensitive_glob_and_historical_head_line_count(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(repo, {"README.md": "init\n"}, "init")
+            c1 = commit_files(
+                repo,
+                {
+                    "src/TestPanel.vue": "line1\nline2\nline3\n",
+                    "rust/tests/foo_test.rs": "#[test]\nfn ok() {}\n",
+                },
+                "c1: 3-line TestPanel + rust test",
+            )
+            commit_files(
+                repo,
+                {"src/TestPanel.vue": "\n".join(f"line{i}" for i in range(1, 14)) + "\n"},
+                "c2: grow TestPanel to 13 lines",
+            )
+            proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--head",
+                c1,
+                "--test-glob",
+                "test*",
+                "--test-glob",
+                "*_test.rs",
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertNotIn("src/TestPanel.vue", data["test_files"])
+            self.assertIn("rust/tests/foo_test.rs", data["test_files"])
+            by_file = {f["file"]: f for f in data["files"]}
+            self.assertEqual(by_file["src/TestPanel.vue"]["lines"], 3)
+
+    def test_filenames_with_spaces_are_audited_not_blinded(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(
+                repo,
+                {
+                    "tests/my test.test.ts": "expect(1).toBe(1);\nexpect(2).toBe(2);\n",
+                    "src/my page.vue": "<template><div>init</div></template>\n",
+                },
+                "init",
+            )
+            commit_files(
+                repo,
+                {
+                    "tests/my test.test.ts": "expect(1).toBe(1);\n",
+                    "src/my page.vue": "<button @click=\"go\">Go</button>\n// todo!(\"x\")\n",
+                },
+                "edit paths with spaces",
+            )
+            proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--test-glob",
+                "tests/*",
+                "--interactive",
+                "@click",
+                "--guard",
+                "todo!(",
+                "--assert",
+                "expect(",
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(len(data["interactive_hits"]), 1)
+            self.assertEqual(data["interactive_hits"][0]["file"], "src/my page.vue")
+            flag_pairs = {(f["type"], f["file"]) for f in data["red_flags"]}
+            self.assertIn(("ASSERTION_DROP", "tests/my test.test.ts"), flag_pairs)
+            self.assertIn(("GUARD_HIT", "src/my page.vue"), flag_pairs)
+
+    def test_control_and_unicode_line_separators_cannot_desync_hunk_counts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(
+                repo,
+                {
+                    "src/a.rs": "fn ok() {}\n",
+                    "src/b.ts": "export const x = 1;\n",
+                    "tests/a.test.ts": "expect(1);\nexpect(2);\nexpect(3);\n",
+                },
+                "init",
+            )
+            # Write raw bytes with \x0c, bare \r, and \u2028 to test strict LF hunk parsing
+            (repo / "src" / "a.rs").write_bytes(
+                b'fn ok() {\n  let s = "\x0c+1\x0c+2\r+3";\n  #[ignore]\n  todo!("hidden");\n}\n'
+            )
+            (repo / "src" / "b.ts").write_text(
+                'export const a = "\u2028"; it.skip("hidden", () => {});\n',
+                encoding="utf-8",
+            )
+            (repo / "tests" / "a.test.ts").write_bytes(
+                b"// \x0c+expect(\x0c+expect(\x0c+expect(\n\n\n\n"
+            )
+            run_git(repo, "add", "-A")
+            run_git(repo, "commit", "-m", "sneaky line separators")
+
+            proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--test-glob",
+                "tests/*",
+                "--guard",
+                "#[ignore]",
+                "--guard",
+                "todo!(",
+                "--guard",
+                "it.skip",
+                "--assert",
+                "expect(",
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            flag_pairs = {(f["type"], f["file"]) for f in data["red_flags"]}
+            self.assertIn(("GUARD_HIT", "src/a.rs"), flag_pairs)
+            self.assertIn(("GUARD_HIT", "src/b.ts"), flag_pairs)
+            self.assertIn(("ASSERTION_DROP", "tests/a.test.ts"), flag_pairs)
+
+    def test_recursive_double_star_globs_match_direct_root_and_nested_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(
+                repo,
+                {
+                    "a.test.ts": "expect(1);\nexpect(2);\n",
+                    "tests/b.test.ts": "expect(1);\nexpect(2);\n",
+                    "pkg/tests/c.test.ts": "expect(1);\nexpect(2);\n",
+                },
+                "init",
+            )
+            commit_files(
+                repo,
+                {
+                    "a.test.ts": "expect(1);\n",
+                    "tests/b.test.ts": "expect(1);\n",
+                    "pkg/tests/c.test.ts": "expect(1);\n",
+                },
+                "drop assertions across nesting levels",
+            )
+            p1 = run_scope(
+                repo, "--base", base, "--test-glob", "**/*.test.ts", "--assert", "expect(", "--json"
+            )
+            self.assertEqual(p1.returncode, 2, p1.stdout + p1.stderr)
+            d1 = json.loads(p1.stdout)
+            self.assertEqual(
+                set(d1["test_files"]),
+                {"a.test.ts", "tests/b.test.ts", "pkg/tests/c.test.ts"},
+            )
+
+            p2 = run_scope(
+                repo, "--base", base, "--test-glob", "**/tests/*", "--assert", "expect(", "--json"
+            )
+            self.assertEqual(p2.returncode, 2, p2.stdout + p2.stderr)
+            d2 = json.loads(p2.stdout)
+            self.assertEqual(set(d2["test_files"]), {"tests/b.test.ts", "pkg/tests/c.test.ts"})
+
+    def test_inline_flag_assert_regex_and_named_groups_do_not_crash(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(repo, {"tests/a.test.ts": "ASSERT(1); expect(2);\n"}, "init")
+            commit_files(repo, {"tests/a.test.ts": "expect(2);\n"}, "drop ASSERT")
+            proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--test-glob",
+                "tests/*",
+                "--assert",
+                "expect(",
+                "--assert",
+                "re:(?i)assert\\(",
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(len(data["red_flags"]), 1)
+            self.assertIn("(-2 / +1)", data["red_flags"][0]["detail"])
+
+    def test_subdir_repo_diff_relative_and_worktree_leading_space(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            run_git(repo, "config", "diff.relative", "true")
+            base = commit_files(
+                repo,
+                {"sub/a.rs": "fn a() {}\n", "other/b.rs": "fn b() {}\n"},
+                "init",
+            )
+            commit_files(
+                repo,
+                {
+                    "sub/a.rs": "fn a() {\n  let x = 1;\n  let y = 2;\n}\n",
+                    "other/b.rs": "fn b() { todo!(\"outside sub\"); }\n",
+                },
+                "edit both sub and other",
+            )
+            # Passing --repo <subdir> must normalize to repo root and ignore diff.relative=true
+            p1 = run_scope(
+                repo / "sub",
+                "--base",
+                base,
+                "--guard",
+                "todo!(",
+                "--max-lines",
+                "2",
+                "--json",
+            )
+            self.assertEqual(p1.returncode, 2, p1.stdout + p1.stderr)
+            d1 = json.loads(p1.stdout)
+            self.assertEqual([f["file"] for f in d1["red_flags"]], ["other/b.rs"])
+            self.assertEqual([o["file"] for o in d1["oversized_files"]], ["sub/a.rs"])
+
+            # Untracked file with leading space in --worktree from subdir
+            (repo / " leading.rs").write_text('fn z() { todo!("lead"); }\n', encoding="utf-8")
+            p2 = run_scope(repo / "sub", "--worktree", "--guard", "todo!(", "--json")
+            self.assertEqual(p2.returncode, 2, p2.stdout + p2.stderr)
+            d2 = json.loads(p2.stdout)
+            self.assertEqual([f["file"] for f in d2["red_flags"]], [" leading.rs"])
+
+    def test_gitattributes_binary_on_test_file_triggers_attention(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(
+                repo, {"tests/a.test.ts": "expect(1).toBe(1);\nexpect(2).toBe(2);\n"}, "init"
+            )
+            commit_files(
+                repo,
+                {
+                    ".gitattributes": "tests/*.test.ts binary\n",
+                    "tests/a.test.ts": "// wiped\n",
+                },
+                "hide test diff via gitattributes",
+            )
+            proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--test-glob",
+                "tests/*",
+                "--assert",
+                "expect(",
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertTrue(
+                any(
+                    f["type"] == "BINARY_TEST_FILE" and f["file"] == "tests/a.test.ts"
+                    for f in data["red_flags"]
+                )
+            )
 
 
 if __name__ == "__main__":

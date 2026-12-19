@@ -2,8 +2,9 @@
 """Kratos Verify Scope: zero-wordlist, self-guiding Git diff scope & verification radar.
 
 Pure Python stdlib (zero external deps, zero hardcoded language/framework wordlists).
-Emits mechanical Git facts by default, and prompts the calling LLM with concrete flags
-to supply stack-accurate patterns for THIS repo (`literal` by default; prefix `re:` for regex):
+Emits mechanical Git facts by default (`FACTS_ONLY`), and prompts the calling LLM with
+concrete flags to supply stack-accurate patterns for THIS repo (`literal` by default;
+prefix `re:` for regex):
   - `--test-glob <glob>`     Partition changed files into test vs non-test (repeatable)
   - `--interactive <pat>`    Extract added/changed UI/CLI interaction points (repeatable)
   - `--guard <pat>`          Flag forbidden added tokens such as skips/stubs (exit 2)
@@ -11,9 +12,9 @@ to supply stack-accurate patterns for THIS repo (`literal` by default; prefix `r
   - `--ignore-glob <glob>`   Exclude generated/lock/trivial paths from scope lists (repeatable)
 
 Exit codes:
-  0 = CLEAN (no mechanical red flags triggered, or --no-fail set)
+  0 = CLEAN (active probes clean), FACTS_ONLY (no --guard or --assert+--test-glob ran), or --no-fail
   2 = ATTENTION (caller-supplied --guard hit or --assert net drop; NOT a script crash)
-  1 = ERROR (invalid args, invalid regex, missing git/repo, or unreachable --base/--head)
+  1 = ERROR (invalid args, invalid/empty pattern, missing git/repo, or unreachable --base/--head)
 """
 
 from __future__ import annotations
@@ -26,9 +27,37 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from typing import NamedTuple
 
 EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
-HUNK_RE = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+COMMENT_LINE_RE = re.compile(r"^\s*(?://|--|/\*|\*(?:\s|$)|<!--|#(?!\[))")
+DIFF_BASE_ARGS = [
+    "diff",
+    "--no-color",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-relative",
+    "--no-renames",
+    "--src-prefix=a/",
+    "--dst-prefix=b/",
+]
+
+
+class GitResult(NamedTuple):
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+def split_lf_lines(text: str) -> list[str]:
+    """Split strictly on LF (matching git hunk counting), stripping at most one trailing CR."""
+    if not text:
+        return []
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [ln[:-1] if ln.endswith("\r") else ln for ln in lines]
 
 
 class KratosArgParser(argparse.ArgumentParser):
@@ -47,43 +76,96 @@ class KratosArgParser(argparse.ArgumentParser):
 class Matcher:
     """Matches either a literal substring (default, shell-safe) or regex (`re:<pattern>`)."""
 
-    def __init__(self, raw: str, flag_name: str) -> None:
+    def __init__(self, raw: str, flag_name: str, *, forbid_empty_match: bool = False) -> None:
         self.raw = raw
+        if not raw:
+            raise RuntimeError(
+                f"empty pattern in {flag_name}. "
+                "Next: pass a non-empty literal substring or 're:<regex>'."
+            )
         if raw.startswith("re:"):
             expr = raw[3:]
+            if not expr:
+                raise RuntimeError(
+                    f"empty regex in {flag_name} '{raw}'. "
+                    "Next: provide a non-empty regex after 're:'."
+                )
             try:
-                self._rx: re.Pattern[str] | None = re.compile(expr)
+                rx = re.compile(expr)
             except re.error as exc:
                 raise RuntimeError(
                     f"invalid regex in {flag_name} '{raw}': {exc}. "
-                    f"Next: fix regex syntax after 're:' or omit 're:' for literal substring match."
+                    "Next: fix regex syntax after 're:' or omit 're:' for literal substring match."
                 ) from exc
-            self._lit = ""
+            if forbid_empty_match and rx.search("") is not None:
+                raise RuntimeError(
+                    f"zero-width regex in {flag_name} '{raw}' matches empty string. "
+                    "Next: require at least one character in the assertion pattern."
+                )
+            self._rx: re.Pattern[str] | None = rx
+            self.expr = expr
+            self.lit = ""
         else:
             self._rx = None
-            self._lit = raw
+            self.expr = ""
+            self.lit = raw
+
+    @property
+    def is_regex(self) -> bool:
+        return self._rx is not None
 
     def matches(self, line: str) -> bool:
         if self._rx is not None:
             return bool(self._rx.search(line))
-        return self._lit in line
+        return self.lit in line
 
-    def count(self, line: str) -> int:
+    def find_spans(self, line: str) -> list[tuple[int, int]]:
         if self._rx is not None:
-            return len(self._rx.findall(line))
-        return line.count(self._lit) if self._lit else 0
+            return [(m.start(), m.end()) for m in self._rx.finditer(line)]
+        spans: list[tuple[int, int]] = []
+        step = len(self.lit)
+        pos = 0
+        while True:
+            idx = line.find(self.lit, pos)
+            if idx == -1:
+                break
+            spans.append((idx, idx + step))
+            pos = idx + step
+        return spans
 
 
-def run_git(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+def count_assertions(lines: list[str], matchers: list[Matcher]) -> int:
+    """Count non-overlapping assertion matches per line across independent matchers (skips comments)."""
+    total = 0
+    for ln in lines:
+        if COMMENT_LINE_RE.match(ln):
+            continue
+        spans: list[tuple[int, int]] = []
+        for m in matchers:
+            spans.extend(m.find_spans(ln))
+        if not spans:
+            continue
+        spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
+        cur_end = -1
+        for start, end in spans:
+            if start >= cur_end:
+                total += 1
+                cur_end = end
+    return total
+
+
+def run_git(repo: Path, args: list[str]) -> GitResult:
     try:
-        return subprocess.run(
-            ["git", "-C", str(repo), *args],
+        proc = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "-C", str(repo), *args],
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             timeout=20,
             check=False,
+        )
+        return GitResult(
+            returncode=proc.returncode,
+            stdout=proc.stdout.decode("utf-8", errors="replace"),
+            stderr=proc.stderr.decode("utf-8", errors="replace"),
         )
     except FileNotFoundError as exc:
         raise RuntimeError("git executable not found on PATH. Next: install git.") from exc
@@ -93,20 +175,83 @@ def run_git(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
         ) from exc
 
 
-def resolve_refs(repo: Path, base: str, head: str, worktree: bool) -> tuple[str, str]:
+def count_lines_from_commit(repo: Path, head_sha: str, rels: list[str]) -> dict[str, int]:
+    """Batch-count lines of tracked blobs at `head_sha` via a single `git cat-file --batch` call."""
+    if not rels:
+        return {}
+    payload = "".join(f"{head_sha}:{rel}\n" for rel in rels).encode("utf-8")
+    try:
+        proc = subprocess.run(
+            ["git", "-c", "core.quotepath=false", "-C", str(repo), "cat-file", "--batch"],
+            input=payload,
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return {rel: 0 for rel in rels}
+    if proc.returncode != 0:
+        return {rel: 0 for rel in rels}
+
+    data = proc.stdout
+    pos = 0
+    counts: dict[str, int] = {}
+    for rel in rels:
+        nl = data.find(b"\n", pos)
+        if nl == -1:
+            counts[rel] = 0
+            continue
+        hdr = data[pos:nl]
+        pos = nl + 1
+        if hdr.endswith(b" missing") or hdr.endswith(b" ambiguous"):
+            counts[rel] = 0
+            continue
+        parts = hdr.split(b" ")
+        if len(parts) < 3:
+            counts[rel] = 0
+            continue
+        obj_type = parts[1]
+        try:
+            size = int(parts[2])
+        except ValueError:
+            counts[rel] = 0
+            continue
+        body = data[pos : pos + size]
+        pos += size + 1  # trailing LF appended by git cat-file --batch
+        if obj_type == b"blob":
+            counts[rel] = body.count(b"\n") + (0 if (not body or body.endswith(b"\n")) else 1)
+        else:
+            counts[rel] = 0
+    return counts
+
+
+def resolve_refs(repo: Path, base: str, head: str, worktree: bool) -> tuple[Path, str, str]:
+    """Normalize repo to git toplevel and resolve full 40-char SHAs (or 'WORKTREE' for head)."""
     if not repo.exists() or not repo.is_dir():
         raise RuntimeError(f"repo path does not exist: {repo}. Next: pass --repo <git-root>.")
     chk = run_git(repo, ["rev-parse", "--is-inside-work-tree"])
     if chk.returncode != 0 or chk.stdout.strip() != "true":
         raise RuntimeError(f"not a git repository: {repo.resolve()}. Next: pass --repo <git-root>.")
+    top = run_git(repo, ["rev-parse", "--show-toplevel"])
+    repo_root = Path(top.stdout.strip()) if (top.returncode == 0 and top.stdout.strip()) else repo.resolve()
 
     if worktree:
-        h = run_git(repo, ["rev-parse", "--verify", "HEAD^{commit}"])
+        if base:
+            raise RuntimeError(
+                "cannot combine --worktree with --base. "
+                "Next: omit --base to diff HEAD against working tree, or omit --worktree for commit range."
+            )
+        if head != "HEAD":
+            raise RuntimeError(
+                "cannot combine --worktree with --head. "
+                "Next: omit --head in --worktree mode, or omit --worktree for historical --head."
+            )
+        h = run_git(repo_root, ["rev-parse", "--verify", "HEAD^{commit}"])
         if h.returncode != 0:
             raise RuntimeError("HEAD is unborn. Next: make an initial commit first.")
-        return h.stdout.strip()[:12], "WORKTREE"
+        return repo_root, h.stdout.strip(), "WORKTREE"
 
-    h = run_git(repo, ["rev-parse", "--verify", f"{head}^{{commit}}"])
+    h = run_git(repo_root, ["rev-parse", "--verify", f"{head}^{{commit}}"])
     if h.returncode != 0:
         raise RuntimeError(f"invalid --head '{head}'. Next: verify with `git rev-parse --verify <rev>`.")
     head_sha = h.stdout.strip()
@@ -115,7 +260,7 @@ def resolve_refs(repo: Path, base: str, head: str, worktree: bool) -> tuple[str,
         if base == EMPTY_TREE_SHA:
             base_sha = EMPTY_TREE_SHA
         else:
-            b = run_git(repo, ["rev-parse", "--verify", f"{base}^{{commit}}"])
+            b = run_git(repo_root, ["rev-parse", "--verify", f"{base}^{{commit}}"])
             if b.returncode != 0:
                 raise RuntimeError(
                     f"invalid or unreachable --base '{base}'. "
@@ -123,21 +268,47 @@ def resolve_refs(repo: Path, base: str, head: str, worktree: bool) -> tuple[str,
                 )
             base_sha = b.stdout.strip()
     else:
-        parent = run_git(repo, ["rev-parse", "--verify", f"{head_sha}~1^{{commit}}"])
+        parent = run_git(repo_root, ["rev-parse", "--verify", f"{head_sha}~1^{{commit}}"])
         base_sha = parent.stdout.strip() if parent.returncode == 0 else EMPTY_TREE_SHA
 
-    return base_sha[:12], head_sha[:12]
+    return repo_root, base_sha, head_sha
+
+
+def _expand_double_star(ng: str) -> list[str]:
+    if "**/" not in ng:
+        return [ng]
+    variants = [ng]
+    while any("**/" in v for v in variants):
+        nxt: list[str] = []
+        for v in variants:
+            if "**/" in v:
+                nxt.append(v.replace("**/", "", 1))
+                nxt.append(v.replace("**/", "*/", 1))
+            else:
+                nxt.append(v)
+        variants = list(dict.fromkeys(nxt))[:16]
+    return variants
 
 
 def matches_any_glob(path: str, globs: list[str]) -> bool:
-    name = Path(path).name
-    return any(fnmatch.fnmatch(path, g) or fnmatch.fnmatch(name, g) for g in globs)
+    norm = path.replace("\\", "/")
+    name = Path(norm).name
+    for g in globs:
+        ng = g.replace("\\", "/")
+        for v in _expand_double_star(ng):
+            if "/" in v:
+                if fnmatch.fnmatchcase(norm, v):
+                    return True
+            else:
+                if fnmatch.fnmatchcase(norm, v) or fnmatch.fnmatchcase(name, v):
+                    return True
+    return False
 
 
 def analyze(
     repo: Path,
-    base: str,
-    head: str,
+    base_sha: str,
+    head_sha: str,
     worktree: bool,
     test_globs: list[str],
     ignore_globs: list[str],
@@ -146,25 +317,29 @@ def analyze(
     assert_matchers: list[Matcher],
     max_lines: int,
     no_hints: bool,
+    no_fail: bool,
 ) -> dict:
-    diff_range = [base] if worktree else [f"{base}..{head}"]
+    diff_range = [base_sha] if worktree else [f"{base_sha}..{head_sha}"]
 
-    ns_proc = run_git(repo, ["diff", "--name-status", "--no-renames", *diff_range])
+    ns_proc = run_git(repo, [*DIFF_BASE_ARGS, "--name-status", *diff_range])
     if ns_proc.returncode != 0:
         raise RuntimeError(f"git diff --name-status failed: {ns_proc.stderr.strip()}")
     status_by_file: dict[str, str] = {}
-    for ln in ns_proc.stdout.splitlines():
+    ignored_count = 0
+    for ln in split_lf_lines(ns_proc.stdout):
         cols = ln.split("\t", 1)
         if len(cols) == 2:
             rel = cols[1].replace("\\", "/")
-            if not matches_any_glob(rel, ignore_globs):
+            if matches_any_glob(rel, ignore_globs):
+                ignored_count += 1
+            else:
                 status_by_file[rel] = cols[0].strip()
 
-    num_proc = run_git(repo, ["diff", "--numstat", "--no-renames", *diff_range])
+    num_proc = run_git(repo, [*DIFF_BASE_ARGS, "--numstat", *diff_range])
     if num_proc.returncode != 0:
         raise RuntimeError(f"git diff --numstat failed: {num_proc.stderr.strip()}")
     numstat: dict[str, tuple[int, int, bool]] = {}
-    for ln in num_proc.stdout.splitlines():
+    for ln in split_lf_lines(num_proc.stdout):
         cols = ln.split("\t", 2)
         if len(cols) == 3:
             add_s, del_s, rel = cols[0], cols[1], cols[2].replace("\\", "/")
@@ -176,25 +351,52 @@ def analyze(
                     is_bin,
                 )
 
-    udiff_proc = run_git(repo, ["diff", "-U0", "--no-renames", *diff_range])
+    udiff_proc = run_git(repo, [*DIFF_BASE_ARGS, "-U0", *diff_range])
     if udiff_proc.returncode != 0:
         raise RuntimeError(f"git diff failed: {udiff_proc.stderr.strip()}")
 
     cur_file = ""
     old_file = ""
     new_line = 0
+    rem_old = 0
+    rem_new = 0
     added_by_file: dict[str, list[tuple[int, str]]] = {}
     removed_by_file: dict[str, list[str]] = {}
 
-    for raw in udiff_proc.stdout.splitlines():
+    for raw in split_lf_lines(udiff_proc.stdout):
+        # Strictly track hunk line counts so code lines like `++ b/fake` cannot hijack headers.
+        if rem_old > 0 or rem_new > 0:
+            if raw.startswith("+"):
+                if cur_file:
+                    added_by_file.setdefault(cur_file, []).append((new_line, raw[1:]))
+                new_line += 1
+                rem_new = max(0, rem_new - 1)
+            elif raw.startswith("-"):
+                if cur_file:
+                    removed_by_file.setdefault(cur_file, []).append(raw[1:])
+                rem_old = max(0, rem_old - 1)
+            elif raw.startswith(" "):
+                new_line += 1
+                rem_old = max(0, rem_old - 1)
+                rem_new = max(0, rem_new - 1)
+            elif raw.startswith("\\"):
+                pass  # "\ No newline at end of file" does not consume hunk counts
+            continue
+
+        if raw.startswith("diff --git "):
+            cur_file = ""
+            old_file = ""
+            continue
         if raw.startswith("--- a/"):
-            old_file = raw[6:].replace("\\", "/")
+            cand = raw[6:].replace("\\", "/")
+            old_file = cand if cand in status_by_file else cand.rstrip("\t")
             continue
         if raw.startswith("--- /dev/null"):
             old_file = ""
             continue
         if raw.startswith("+++ b/"):
-            rel = raw[6:].replace("\\", "/")
+            cand = raw[6:].replace("\\", "/")
+            rel = cand if cand in status_by_file else cand.rstrip("\t")
             cur_file = rel if rel in status_by_file else ""
             if cur_file:
                 added_by_file.setdefault(cur_file, [])
@@ -208,15 +410,59 @@ def analyze(
             continue
         m = HUNK_RE.match(raw)
         if m:
-            new_line = int(m.group(1))
+            rem_old = int(m.group(2)) if m.group(2) is not None else 1
+            new_line = int(m.group(3))
+            rem_new = int(m.group(4)) if m.group(4) is not None else 1
             continue
-        if not cur_file:
-            continue
-        if raw.startswith("+") and not raw.startswith("+++"):
-            added_by_file.setdefault(cur_file, []).append((new_line, raw[1:]))
-            new_line += 1
-        elif raw.startswith("-") and not raw.startswith("---"):
-            removed_by_file.setdefault(cur_file, []).append(raw[1:])
+
+    # In --worktree mode, also include untracked non-ignored files so new files cannot evade probes.
+    if worktree:
+        ls_proc = run_git(repo, ["ls-files", "--others", "--exclude-standard"])
+        if ls_proc.returncode == 0:
+            for ln in split_lf_lines(ls_proc.stdout):
+                rel = ln.replace("\\", "/")
+                if not rel or rel in status_by_file:
+                    continue
+                if matches_any_glob(rel, ignore_globs):
+                    ignored_count += 1
+                    continue
+                fp = repo / rel
+                if not fp.is_file():
+                    continue
+                status_by_file[rel] = "?"
+                try:
+                    raw_bytes = fp.read_bytes()
+                except OSError:
+                    numstat[rel] = (0, 0, True)
+                    continue
+                if b"\x00" in raw_bytes[:8192]:
+                    numstat[rel] = (0, 0, True)
+                    continue
+                file_lines = split_lf_lines(raw_bytes.decode("utf-8", errors="replace"))
+                numstat[rel] = (len(file_lines), 0, False)
+                added_by_file[rel] = [(idx, txt) for idx, txt in enumerate(file_lines, 1)]
+                removed_by_file[rel] = []
+
+    line_counts: dict[str, int] = {}
+    if worktree:
+        for rel, st in status_by_file.items():
+            _, _, is_bin = numstat.get(rel, (0, 0, False))
+            if st != "D" and not is_bin:
+                fp = repo / rel
+                if fp.is_file():
+                    try:
+                        line_counts[rel] = len(
+                            split_lf_lines(fp.read_bytes().decode("utf-8", errors="replace"))
+                        )
+                    except OSError:
+                        line_counts[rel] = 0
+    else:
+        to_count = [
+            rel
+            for rel, st in sorted(status_by_file.items())
+            if st != "D" and not numstat.get(rel, (0, 0, False))[2]
+        ]
+        line_counts = count_lines_from_commit(repo, head_sha, to_count)
 
     ext_counts: Counter[str] = Counter()
     all_files: list[dict] = []
@@ -237,16 +483,9 @@ def analyze(
         elif st != "D":
             non_test_files.append(rel)
 
-        cur_lines = 0
-        if st != "D" and not is_bin:
-            fp = repo / rel
-            if fp.is_file():
-                try:
-                    cur_lines = sum(1 for _ in fp.open("r", encoding="utf-8", errors="replace"))
-                except OSError:
-                    cur_lines = 0
-                if max_lines > 0 and cur_lines > max_lines:
-                    oversized_files.append({"file": rel, "lines": cur_lines})
+        cur_lines = line_counts.get(rel, 0) if (st != "D" and not is_bin) else 0
+        if max_lines > 0 and cur_lines > max_lines:
+            oversized_files.append({"file": rel, "lines": cur_lines})
 
         all_files.append(
             {
@@ -287,12 +526,18 @@ def analyze(
 
     if assert_matchers and test_files:
         for tf in test_files:
-            add_a = sum(
-                m.count(txt) for _, txt in added_by_file.get(tf, []) for m in assert_matchers
-            )
-            rem_a = sum(
-                m.count(txt) for txt in removed_by_file.get(tf, []) for m in assert_matchers
-            )
+            if numstat.get(tf, (0, 0, False))[2]:
+                red_flags.append(
+                    {
+                        "type": "BINARY_TEST_FILE",
+                        "file": tf,
+                        "line": None,
+                        "detail": f"`{tf}` matched `--test-glob` but git emitted a binary/no-diff patch (check `.gitattributes`)",
+                    }
+                )
+                continue
+            add_a = count_assertions([txt for _, txt in added_by_file.get(tf, [])], assert_matchers)
+            rem_a = count_assertions(removed_by_file.get(tf, []), assert_matchers)
             if rem_a > add_a:
                 red_flags.append(
                     {
@@ -324,22 +569,40 @@ def analyze(
                 f"Detected extensions: {ext_summary}. Zero hardcoded wordlists — re-run by repeating flags as needed: "
                 f"{' / '.join(missing)} "
                 "(scope: --interactive=non-test `+` lines, --guard=all `+` lines, --assert=`-`/`+` in --test-glob; "
-                "literal by default, `re:` for regex; fnmatch `*` spans `/`; `--no-hints` for pure-facts)."
+                "literal by default, `re:` for regex; case-sensitive glob supporting `**/`; `--no-hints` for pure-facts)."
             )
 
     oversized_files.sort(key=lambda x: -x["lines"])
-    status = "ATTENTION" if red_flags else "CLEAN"
+    active_audit_probes = bool(guard_matchers) or (bool(assert_matchers) and bool(test_globs))
+    if red_flags:
+        status = "ATTENTION"
+    elif not active_audit_probes:
+        status = "FACTS_ONLY"
+    else:
+        status = "CLEAN"
+
     return {
         "repo": str(repo.resolve()),
-        "base": base,
-        "head": head,
+        "base": base_sha[:12],
+        "head": "WORKTREE" if worktree else head_sha[:12],
         "status": status,
+        "probes": {
+            "test_glob": test_globs,
+            "ignore_glob": ignore_globs,
+            "interactive": [m.raw for m in interactive_matchers],
+            "guard": [m.raw for m in guard_matchers],
+            "assert": [m.raw for m in assert_matchers],
+            "max_lines": max_lines,
+            "no_fail": no_fail,
+            "worktree": worktree,
+        },
         "extensions": dict(ext_counts.most_common()),
         "counts": {
             "total_files": len(status_by_file),
             "non_test": len(non_test_files),
             "tests": len(test_files),
             "deleted": len(deleted_files),
+            "ignored": ignored_count,
             "interactive_hits": len(interactive_hits),
             "red_flags": len(red_flags),
         },
@@ -354,26 +617,51 @@ def analyze(
     }
 
 
+def _fmt_probe_list(items: list[str]) -> str:
+    return ",".join(items) if items else "(none)"
+
+
 def render_text(report: dict, top_n: int = 15) -> str:
     c = report["counts"]
+    p = report["probes"]
     ext_str = ", ".join(f"{k}({v})" for k, v in list(report["extensions"].items())[:8]) or "none"
+    ign_str = f" | {c['ignored']} ignored" if c["ignored"] else ""
     lines = [
         f"# Kratos Verify Scope (`{report['base']}..{report['head']}`)",
         (
             f"- Scope: {c['total_files']} file(s) ({c['non_test']} non-test | {c['tests']} test | "
-            f"{c['deleted']} deleted) | extensions: {ext_str}"
+            f"{c['deleted']} deleted{ign_str}) | extensions: {ext_str}"
+        ),
+        (
+            f"- Probes: test_glob={_fmt_probe_list(p['test_glob'])} | "
+            f"interactive={_fmt_probe_list(p['interactive'])} | "
+            f"guard={_fmt_probe_list(p['guard'])} | "
+            f"assert={_fmt_probe_list(p['assert'])} | "
+            f"ignore={_fmt_probe_list(p['ignore_glob'])} | "
+            f"no_fail={str(p['no_fail']).lower()}"
         ),
     ]
-    if report["red_flags"]:
-        lines.append(
-            f"- **STATUS: ATTENTION (exit 2 — {c['red_flags']} red flag(s); NOT a crash, verify before Pass)**"
-        )
+    if report["status"] == "ATTENTION":
+        if p["no_fail"]:
+            lines.append(
+                f"- **STATUS: ATTENTION (exit 0 via --no-fail — {c['red_flags']} red flag(s); NOT CLEAN)**"
+            )
+        else:
+            lines.append(
+                f"- **STATUS: ATTENTION (exit 2 — {c['red_flags']} red flag(s); NOT a crash, verify before Pass)**"
+            )
         for rf in report["red_flags"][:top_n]:
             lines.append(f"  - [{rf['type']}] {rf['detail']}")
         if len(report["red_flags"]) > top_n:
             lines.append(f"  - ... +{len(report['red_flags']) - top_n} more (use `--json`)")
+    elif report["status"] == "FACTS_ONLY":
+        lines.append(
+            "- **STATUS: FACTS_ONLY (exit 0 — no --guard or (--assert + --test-glob) probes active; NOT a clean audit)**"
+        )
     else:
-        lines.append("- **STATUS: CLEAN (exit 0 — no guard hits or assertion drops)**")
+        lines.append("- **STATUS: CLEAN (exit 0 — active probes reported no guard hits or assertion drops)**")
+
+    by_rel = {f["file"]: f for f in report["files"]}
 
     if report["deleted_files"]:
         lines.append(f"- Deleted files ({c['deleted']}):")
@@ -383,7 +671,6 @@ def render_text(report: dict, top_n: int = 15) -> str:
     if report["non_test_files"]:
         label = "Non-test changed files" if report["test_files"] else "Changed files"
         lines.append(f"- {label} ({len(report['non_test_files'])}):")
-        by_rel = {f["file"]: f for f in report["files"]}
         for nf in report["non_test_files"][:top_n]:
             meta = by_rel[nf]
             lines.append(f"  - [{meta['status']}] `{nf}` (+{meta['added']}/-{meta['deleted']}, {meta['lines']}L)")
@@ -393,7 +680,9 @@ def render_text(report: dict, top_n: int = 15) -> str:
     if report["test_files"]:
         lines.append(f"- Matched test files ({c['tests']}):")
         for tf in report["test_files"][:top_n]:
-            lines.append(f"  - `{tf}`")
+            st = by_rel[tf]["status"]
+            tag = f"[{st}] " if st in ("D", "?") else ""
+            lines.append(f"  - {tag}`{tf}`")
 
     if report["interactive_hits"]:
         by_file = len({h["file"] for h in report["interactive_hits"]})
@@ -425,12 +714,12 @@ def main() -> int:
     epilog = (
         "Pattern matching: literal substring by default (shell-safe); prefix `re:` for regex.\n"
         "Exit codes:\n"
-        "  0  CLEAN (no --guard hits or --assert net drops, or --no-fail set)\n"
+        "  0  CLEAN (active probes clean), FACTS_ONLY (no audit probes ran), or --no-fail\n"
         "  2  ATTENTION (guard hit or assertion drop — NOT a script crash; inspect & verify)\n"
-        "  1  ERROR (invalid args, invalid regex, missing git/repo, or unreachable --base/--head)\n\n"
+        "  1  ERROR (invalid args, empty/invalid pattern, missing git/repo, or unreachable --base/--head)\n\n"
         "Examples:\n"
         "  python verify_scope.py --repo . --base <sha>\n"
-        "  python verify_scope.py --repo . --base <sha> --test-glob \"tests/*\" --interactive \"@click\" --guard \"#[ignore]\" --assert \"expect(\""
+        "  python verify_scope.py --repo . --base <sha> --test-glob \"**/tests/*\" --interactive \"@click\" --guard \"#[ignore]\" --assert \"expect(\""
     )
     ap = KratosArgParser(
         description="Kratos zero-wordlist, self-guiding Git diff scope & verification radar",
@@ -440,9 +729,9 @@ def main() -> int:
     ap.add_argument("--repo", default=".", help="Path to git repository (default: .)")
     ap.add_argument("--base", default="", help="Base commit SHA/ref (default: HEAD~1)")
     ap.add_argument("--head", default="HEAD", help="Head commit SHA/ref (default: HEAD)")
-    ap.add_argument("--worktree", action="store_true", help="Diff HEAD against current working tree")
-    ap.add_argument("--test-glob", action="append", default=[], help="Glob matching test paths (repeatable)")
-    ap.add_argument("--ignore-glob", action="append", default=[], help="Glob to exclude from scope (repeatable)")
+    ap.add_argument("--worktree", action="store_true", help="Diff HEAD against current working tree (incl. untracked)")
+    ap.add_argument("--test-glob", action="append", default=[], help="Case-sensitive glob matching test paths (repeatable)")
+    ap.add_argument("--ignore-glob", action="append", default=[], help="Case-sensitive glob to exclude from scope (repeatable)")
     ap.add_argument(
         "--interactive",
         action="append",
@@ -460,7 +749,7 @@ def main() -> int:
         dest="assert_pats",
         action="append",
         default=[],
-        help="Assertion pattern counted in --test-glob files; net drop triggers exit 2 (literal or re:...; repeatable)",
+        help="Assertion pattern counted in --test-glob files (skips comment lines); net drop triggers exit 2",
     )
     ap.add_argument("--max-lines", type=int, default=800, help="Oversized file threshold (0 disables; default: 800)")
     ap.add_argument("--top", type=int, default=15, help="Max items per section in text mode (default: 15)")
@@ -470,14 +759,20 @@ def main() -> int:
     args = ap.parse_args()
 
     try:
+        if args.top < 1:
+            raise RuntimeError(f"--top must be >= 1 (got {args.top}). Next: pass a positive integer.")
+        if args.max_lines < 0:
+            raise RuntimeError(
+                f"--max-lines must be >= 0 (got {args.max_lines}). Next: pass 0 to disable or a positive integer."
+            )
         interactive_m = [Matcher(p, "--interactive") for p in args.interactive]
         guard_m = [Matcher(p, "--guard") for p in args.guard]
-        assert_m = [Matcher(p, "--assert") for p in args.assert_pats]
-        base_sha, head_sha = resolve_refs(Path(args.repo), args.base, args.head, args.worktree)
+        assert_m = [Matcher(p, "--assert", forbid_empty_match=True) for p in args.assert_pats]
+        repo_root, base_sha, head_sha = resolve_refs(Path(args.repo), args.base, args.head, args.worktree)
         report = analyze(
-            repo=Path(args.repo),
-            base=base_sha,
-            head=head_sha,
+            repo=repo_root,
+            base_sha=base_sha,
+            head_sha=head_sha,
             worktree=args.worktree,
             test_globs=args.test_glob,
             ignore_globs=args.ignore_glob,
@@ -486,6 +781,7 @@ def main() -> int:
             assert_matchers=assert_m,
             max_lines=args.max_lines,
             no_hints=args.no_hints,
+            no_fail=args.no_fail,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"[verify_scope] error: {exc}", file=sys.stderr)
@@ -494,7 +790,7 @@ def main() -> int:
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
     else:
-        print(render_text(report, top_n=max(1, args.top)))
+        print(render_text(report, top_n=args.top))
     return 0 if (args.no_fail or not report["red_flags"]) else 2
 
 
