@@ -12,8 +12,8 @@ description: >-
 ## 1. 6 轴实证审查（裁运分离）
 - **范围分流**：彻底废弃轨跳过本节直走 §3.4；部分交付由新轨接棒的 `Superseded` 替代轨仅冷审保留在主干的已交付提交。
 - **冷审隔离**：
-  - 主线先定位 Track（或指定范围），预跑 `L4` 雷达（若已配置）与 `python <plugin_dir>/scripts/drift_radar.py --repo .`（带 `radar_since_sha` 若有，留意触及的 `[Stale?]` 卡）；`L2`–`L4` 仍为 `[待骨架轨补齐]` 或缺失且未标 `不适用` 者一律记入未覆盖盲区。
-  - **若承接自作者热会话（如 `kratos-work` Final Phase），严禁自审**：将全轨 `<track_base>..HEAD`、`spec/plan/product/product-ambitions/tech-stack`、命中 SOP、`L4`/雷达输出、验证命令及下方 6 轴全文（零作者辩解）整体委托给冷上下文 `e2a-verifier.md`。
+  - 主线先定位 Track（或指定范围），预跑 `L4` 雷达（若已配置）、`python <plugin_dir>/scripts/verify_scope.py --repo . --base <track_base>`（`exit 2 = ATTENTION` 非报错）与 `python <plugin_dir>/scripts/drift_radar.py --repo .`（带 `radar_since_sha` 若有，留意触及的 `[Stale?]` 卡）；`L2`–`L4` 仍为 `[待骨架轨补齐]` 或缺失且未标 `不适用` 者一律记入未覆盖盲区。
+  - **若承接自作者热会话（如 `kratos-work` Final Phase），严禁自审**：将全轨 `<track_base>..HEAD`、`spec/plan/product/product-ambitions/tech-stack`、命中 SOP、`L4`/`verify_scope`/雷达输出、验证命令及下方 6 轴全文（零作者辩解）整体委托给冷上下文 `e2a-verifier.md`。
   - 人类新开冷窗调用则当前会话可直接执行。
 
 沿 6 条轴核验：
@@ -25,7 +25,7 @@ description: >-
 6. **外部裁判实跑与反作弊**：确认冷裁判实跑了命中门禁、`git diff` 无擅自弱化断言或跳过用例、性能未在重校验层下测得；核查有状态/交互改动是否按 `e2a-verifier.md` 不变量 #2 实踩全部新增/改动交互入口并核验运行日志与关键状态落盘（即使放弃 `L3` 实机亦禁以硬编码桩或窄路径浅冒烟冒充通过；查出缺陷仅带证据入报告，**严禁私自热修**）。
 
 ## 2. 汇报、应用修复与豁免留痕
-- **顶置人话 Double-Check**（见 `PROTOCOL.md §4`）：点明真实改动、实证缺陷数（无则写 0）、未覆盖裁判盲区（如 `L2`–`L4` 仍为 `[待骨架轨补齐]` 或缺失，含已签入本轨放弃清单者亦须明示，禁静默归零）、归档将删改/代谢项，以及候选可跨项目毕业的通用 Skill 名（同轮一次拍板）。
+- **顶置人话 Double-Check**（见 `PROTOCOL.md §4`）：点明真实改动、实证缺陷数（无则写 0）、可复查证据摘要（`HEAD` SHA、实跑命令/退出码、交互实踩对照与日志/截图/报告路径）、未覆盖裁判盲区（如 `L2`–`L4` 仍为 `[待骨架轨补齐]` 或缺失，含已签入本轨放弃清单者亦须明示，禁静默归零）、归档将删改/代谢项，以及候选可跨项目毕业的通用 Skill 名（同轮一次拍板）。
 - **真假物理分离**：实证缺陷须带 `file:line`、复现反例或失败输出；未证实担忧单列，绝不混入缺陷数。完整输出正文后再给处置选项（应用修复 / 仅审不改 / 逻辑回滚 / 放行归档）。
 - **「应用修复」闭环**：追加 `## Phase: Review Fixes` 原子提交补丁与回归测试，**复跑门禁并对修复 diff 补跑冷 `e2a-verifier` 通过后，刷新顶置摘要重交人类拍板放行（HITL #4）**，再进 §3。
 - **人类豁免留痕**：人类明示豁免某非阻塞项时，将原因与范围记入 `git notes` 防后续复报。

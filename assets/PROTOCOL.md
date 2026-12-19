@@ -25,7 +25,7 @@
 - **绿灯精修（Shape & Fine）**：测试全绿后对照 `product.md` 削废码、清旧路径（Zero Bonsai），复跑门禁。
 - **提交与阶段冷验**：
   - Milestone 代码与 `plan.md` 合一提交（验证摘要附 commit 正文或 `git notes`；并行写手仅交付验绿改动、禁碰 `plan.md`，由主 Worker 合入提交）。
-  - 每 Phase 末由独立干净上下文验真（无独立子代理须明标 `[同会话降级：未经独立冷审]`）；通过后在 `plan.md` 补简洁交接快照与已验代码 `HEAD` 的 `[checkpoint: <7-char-sha>]` 并单独提交 `plan.md`（**不 `--amend` 已验代码 commit**）。
+  - 每 Phase 末由独立干净上下文验真（无独立子代理须明标 `[同会话降级：未经独立冷审]`）；通过后在 `plan.md` 补简洁交接快照、可复查证据锚点（实跑命令/退出码与产物路径）与已验代码 `HEAD` 的 `[checkpoint: <7-char-sha>]` 并单独提交 `plan.md`（**不 `--amend` 已验代码 commit**）。
   - 中间 Phase 自动推进，Final Phase 经冷 6 轴审查后交人类终局签字。
 - **归档与代谢（守 `ACTIVE.md` 上限，默认 `<= 15`）**：
   - 完结/废弃/替代轨移出 `tracks.md`，移入 `archive/<id>/` 并在 `archive/index.md` 补 1 行（彻底废弃仅补 `REJECTED-`；部分交付新轨接棒标 `Superseded` 结转未结门禁，不标 `REJECTED-`）。
