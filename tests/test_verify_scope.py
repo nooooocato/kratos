@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Unit tests for Kratos verify_scope.py (pure stdlib, isolated temp git repos)."""
+"""Unit tests for zero-wordlist Kratos verify_scope.py (pure stdlib, isolated temp git repos)."""
 
 from __future__ import annotations
 
@@ -50,192 +50,155 @@ def run_scope(repo: Path, *extra: str) -> subprocess.CompletedProcess[str]:
     )
 
 
-class VerifyScopeTests(unittest.TestCase):
-    def test_pure_backend_with_inline_tests_is_clean_and_silent_on_ui(self) -> None:
+class ZeroWordlistVerifyScopeTests(unittest.TestCase):
+    def test_bare_invocation_returns_pure_git_facts_and_actionable_hints(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
             init_repo(repo)
-            base = commit_files(
-                repo,
-                {"src/lib.rs": "pub mod math;\n", "src/math.rs": "pub fn add(a: i32, b: i32) -> i32 { a + b }\n"},
-                "init",
-            )
+            base = commit_files(repo, {"README.md": "init\n"}, "init")
             commit_files(
                 repo,
                 {
-                    "src/math.rs": (
-                        "pub fn add(a: i32, b: i32) -> i32 { a + b }\n"
-                        "pub fn sub(a: i32, b: i32) -> i32 { a - b }\n"
-                        "#[cfg(test)]\nmod tests {\n  use super::*;\n  #[test]\n  fn t() { assert_eq!(sub(3, 1), 2); }\n}\n"
-                    ),
-                    "src/types.ts": "export interface Foo { id: string }\n",
+                    "src/Panel.vue": "<button @click=\"go\">Go</button>\n",
+                    "src/core.rs": "pub fn run() -> i32 { 1 }\n",
                 },
-                "feat: add sub and types",
+                "feat: vue + rust",
             )
-            proc = run_scope(repo, "--base", base, "--json")
+            # Without patterns: pure facts + extension summary + actionable hints, exit 0
+            proc = run_scope(repo, "--base", base)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            data = json.loads(proc.stdout)
+            self.assertIn("--test-glob", proc.stdout)
+            self.assertIn("--interactive", proc.stdout)
+            self.assertIn("--guard", proc.stdout)
+            self.assertIn(".vue", proc.stdout)
+            self.assertIn(".rs", proc.stdout)
+
+            # JSON output exposes hints and zero hardcoded red flags
+            jproc = run_scope(repo, "--base", base, "--json")
+            self.assertEqual(jproc.returncode, 0, jproc.stderr)
+            data = json.loads(jproc.stdout)
             self.assertEqual(data["status"], "CLEAN")
-            self.assertEqual(data["interactive_handlers"], [])
-            # src/math.rs has inline #[test], src/types.ts is a trivial type shell -> 0 untested modules
-            self.assertEqual(data["untested_source_files"], [])
             self.assertEqual(data["red_flags"], [])
+            self.assertEqual(data["interactive_hits"], [])
+            self.assertTrue(len(data["hints"]) >= 1)
 
-    def test_interactive_surface_extracts_vue_react_and_cli_handlers(self) -> None:
+            # --no-hints silences hints
+            nh = run_scope(repo, "--base", base, "--no-hints")
+            self.assertEqual(nh.returncode, 0)
+            self.assertNotIn("--interactive", nh.stdout)
+
+    def test_llm_supplied_literal_and_regex_patterns_extract_interactive_and_guards(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
             init_repo(repo)
-            base = commit_files(repo, {"README.md": "hello\n"}, "init")
+            base = commit_files(repo, {"lib/app.dart": "void main() {}\n"}, "init")
             commit_files(
                 repo,
                 {
-                    "web/src/Panel.vue": (
-                        "<template>\n"
-                        "  <button @click=\"save\">Save</button>\n"
-                        "  <form @submit.prevent=\"send\"></form>\n"
-                        "</template>\n"
+                    "lib/app.dart": (
+                        "Widget build() => ElevatedButton(onPressed: _save, child: Text('OK'));\n"
+                        "// keep normal comment\n"
                     ),
-                    "web/src/Modal.tsx": "export const M = () => <button onClick={close}>X</button>;\n",
-                    "cli/main.py": "def build(sp):\n  sp.add_parser('sync')\n",
+                    "src/engine.rs": (
+                        "pub fn step() { todo!(\"later\"); }\n"
+                        "#[cfg(test)]\nmod t { #[test] #[ignore] fn a() {} }\n"
+                    ),
                 },
-                "feat: ui and cli",
+                "feat: flutter button + rust stubs",
             )
-            proc = run_scope(repo, "--base", base, "--json")
-            self.assertEqual(proc.returncode, 0, proc.stderr)
-            data = json.loads(proc.stdout)
-            handlers = data["interactive_handlers"]
-            files = {h["file"] for h in handlers}
-            self.assertEqual(files, {"web/src/Panel.vue", "web/src/Modal.tsx", "cli/main.py"})
-            self.assertEqual(len(handlers), 4)
-            # None of those 3 source files had test edits -> flagged in untested_source_files
-            self.assertEqual(
-                set(data["untested_source_files"]),
-                {"web/src/Panel.vue", "web/src/Modal.tsx", "cli/main.py"},
-            )
-
-    def test_assertion_drop_and_skip_marker_trigger_exit_2(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            repo = Path(td)
-            init_repo(repo)
-            base = commit_files(
+            proc = run_scope(
                 repo,
-                {
-                    "tests/auth.test.ts": (
-                        "it('blocks guest', () => {\n"
-                        "  expect(res.status).toBe(403);\n"
-                        "  expect(res.body).toContain('denied');\n"
-                        "});\n"
-                    ),
-                },
-                "init",
+                "--base",
+                base,
+                "--interactive",
+                "onPressed:",
+                "--guard",
+                "#[ignore]",
+                "--guard",
+                "todo!(",
+                "--json",
             )
-            commit_files(
-                repo,
-                {
-                    "tests/auth.test.ts": (
-                        "it.skip('blocks guest', () => {\n"
-                        "  expect(res.status).toBe(200);\n"
-                        "});\n"
-                    ),
-                },
-                "test: weaken auth",
-            )
-            proc = run_scope(repo, "--base", base, "--json")
             self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
             data = json.loads(proc.stdout)
-            flag_types = {f["type"] for f in data["red_flags"]}
-            self.assertIn("SKIP_ADDED", flag_types)
-            self.assertIn("ASSERTION_DROP", flag_types)
+            self.assertEqual(data["status"], "ATTENTION")
+            self.assertEqual(len(data["interactive_hits"]), 1)
+            self.assertEqual(data["interactive_hits"][0]["file"], "lib/app.dart")
+            self.assertEqual(data["interactive_hits"][0]["line"], 1)
+            guard_hits = [f for f in data["red_flags"] if f["type"] == "GUARD_HIT"]
+            self.assertEqual(len(guard_hits), 2)  # literal #[ignore] AND todo!( both matched cleanly!
 
-            # --no-fail forces exit 0 while preserving ATTENTION report
-            nf = run_scope(repo, "--base", base, "--no-fail")
+            # Also test re: prefix regex mode
+            rproc = run_scope(
+                repo, "--base", base, "--interactive", "re:on[A-Z]\\w+:", "--json"
+            )
+            self.assertEqual(rproc.returncode, 0, rproc.stderr)
+            rdata = json.loads(rproc.stdout)
+            self.assertEqual(len(rdata["interactive_hits"]), 1)
+
+    def test_test_glob_and_assert_pattern_catch_drop_and_deleted_test_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(
+                repo,
+                {
+                    "tests/a.test.ts": "it('a', () => { expect(1).toBe(1); expect(2).toBe(2); });\n",
+                    "tests/b.test.ts": "it('b', () => { expect(true).toBe(true); });\n",
+                    "tests/c.test.ts": "it('c', () => { expect(1).toBe(1); });\n",
+                },
+                "init",
+            )
+            # Weaken a.test.ts (-2/+1), delete b.test.ts (-1/0), strengthen c.test.ts (-1/+2)
+            (repo / "tests" / "a.test.ts").write_text(
+                "it('a', () => { expect(1).toBe(1); });\n", encoding="utf-8"
+            )
+            (repo / "tests" / "b.test.ts").unlink()
+            (repo / "tests" / "c.test.ts").write_text(
+                "it('c', () => { expect(1).toBe(1); expect(3).toBe(3); });\n",
+                encoding="utf-8",
+            )
+            run_git(repo, "add", "-A")
+            run_git(repo, "commit", "-m", "test: mixed edits")
+
+            proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--test-glob",
+                "tests/*",
+                "--assert",
+                "expect(",
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            dropped_files = {
+                f["file"] for f in data["red_flags"] if f["type"] == "ASSERTION_DROP"
+            }
+            self.assertEqual(dropped_files, {"tests/a.test.ts", "tests/b.test.ts"})
+            self.assertIn("tests/b.test.ts", data["deleted_files"])
+
+            # --no-fail returns 0 while keeping ATTENTION status
+            nf = run_scope(
+                repo, "--base", base, "--test-glob", "tests/*", "--assert", "expect(", "--no-fail"
+            )
             self.assertEqual(nf.returncode, 0)
             self.assertIn("ATTENTION", nf.stdout)
 
-    def test_test_refactor_adding_more_assertions_does_not_false_alarm(self) -> None:
+    def test_invalid_regex_and_invalid_base_exit_1(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             repo = Path(td)
             init_repo(repo)
-            base = commit_files(
-                repo,
-                {"tests/calc.test.ts": "it('a', () => { expect(1).toBe(1); });\n"},
-                "init",
-            )
-            commit_files(
-                repo,
-                {
-                    "tests/calc.test.ts": (
-                        "it('a', () => {\n"
-                        "  expect(1 + 1).toBe(2);\n"
-                        "  expect(2 + 2).toBe(4);\n"
-                        "});\n"
-                    ),
-                },
-                "refactor: strengthen test",
-            )
-            proc = run_scope(repo, "--base", base, "--json")
-            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-            data = json.loads(proc.stdout)
-            self.assertEqual(data["red_flags"], [])
+            base = commit_files(repo, {"a.txt": "1\n"}, "init")
+            commit_files(repo, {"a.txt": "2\n"}, "update")
 
-    def test_new_stub_marker_triggers_exit_2_and_invalid_base_exits_1(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            repo = Path(td)
-            init_repo(repo)
-            base = commit_files(repo, {"src/core.rs": "pub fn f() -> i32 { 1 }\n"}, "init")
-            commit_files(
-                repo,
-                {"src/core.rs": 'pub fn f() -> i32 { todo!("wire later") }\n'},
-                "wip: stub",
-            )
-            proc = run_scope(repo, "--base", base, "--json")
-            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
-            data = json.loads(proc.stdout)
-            self.assertTrue(any(f["type"] == "NEW_STUB" for f in data["red_flags"]))
+            bad_re = run_scope(repo, "--base", base, "--guard", "re:[unclosed")
+            self.assertEqual(bad_re.returncode, 1)
+            self.assertIn("Next:", bad_re.stderr)
 
-            bad = run_scope(repo, "--base", "deadbeef999999")
-            self.assertEqual(bad.returncode, 1)
-            self.assertIn("Next:", bad.stderr)
-
-    def test_deleted_test_file_triggers_assertion_drop(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            repo = Path(td)
-            init_repo(repo)
-            base = commit_files(
-                repo,
-                {"tests/guard.test.ts": "it('checks', () => { expect(true).toBe(true); });\n"},
-                "init",
-            )
-            (repo / "tests" / "guard.test.ts").unlink()
-            run_git(repo, "add", "-A")
-            run_git(repo, "commit", "-m", "chore: drop guard test")
-            proc = run_scope(repo, "--base", base, "--json")
-            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
-            data = json.loads(proc.stdout)
-            self.assertTrue(any(f["type"] == "ASSERTION_DROP" for f in data["red_flags"]))
-
-    def test_inline_rust_ignore_caught_and_ordinary_todo_not_noisy(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            repo = Path(td)
-            init_repo(repo)
-            base = commit_files(repo, {"src/engine.rs": "pub fn run() -> i32 { 1 }\n"}, "init")
-            commit_files(
-                repo,
-                {
-                    "src/engine.rs": (
-                        "// TODO: optimize allocation later\n"
-                        "pub fn run() -> i32 { 2 }\n"
-                        "#[cfg(test)]\nmod t {\n  #[test]\n  #[ignore]\n  fn slow() { assert_eq!(1, 1); }\n}\n"
-                    )
-                },
-                "feat: inline ignore + todo comment",
-            )
-            proc = run_scope(repo, "--base", base, "--json")
-            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
-            data = json.loads(proc.stdout)
-            flag_types = {f["type"] for f in data["red_flags"]}
-            self.assertIn("SKIP_ADDED", flag_types)
-            self.assertNotIn("NEW_STUB", flag_types)
+            bad_base = run_scope(repo, "--base", "deadbeef999999")
+            self.assertEqual(bad_base.returncode, 1)
+            self.assertIn("Next:", bad_base.stderr)
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 - **宿主档位**：涉及运行时、硬件或集成命令时，须派具备执行能力的代理（`self` / `/swarm` worker）；纯静态/文档审查才可用只读代理。
 - **权限边界**：仅读文件与跑验证命令，**严禁修改任何代码、测试、断言、`spec.md` 或 `plan.md`**（运行日志/截图等验证产物落仓外或 `.work/`）。
 - **输入（零作者辩解）**：
-  - 阶段验真：`spec.md`、`plan.md`、`git diff <prev_checkpoint_or_base>..HEAD`、`PROTOCOL.md §5`（或验证命令）、命中知识卡/SOP，并运行 `python <plugin_dir>/scripts/verify_scope.py --repo . --base <prev_checkpoint_or_base>`（`exit 2 = ATTENTION` 为机械红旗信号，非脚本报错；无脚本则直接核查 `git diff`）。
+  - 阶段验真：`spec.md`、`plan.md`、`git diff <prev_checkpoint_or_base>..HEAD`、`PROTOCOL.md §5`（或验证命令）、命中知识卡/SOP，并运行 `python <plugin_dir>/scripts/verify_scope.py --repo . --base <prev_checkpoint_or_base>`（零词表自引导：先出纯 Git 事实并提示可按本仓技术栈填入 `--test-glob`/`--interactive`/`--guard`/`--assert`；`exit 2 = ATTENTION` 为机械红旗信号，非脚本报错；无脚本则直接核查 `git diff`）。
   - 终局 6 轴冷审：改为全轨 `<track_base>..HEAD`（`<track_base>` 即 `chore(kratos): init track '<id>'` 提交），另附 `product.md`、`product-ambitions.md`、`tech-stack.md`、主线预跑的 `drift_radar`/`verify_scope`/`L4` 输出及 `kratos-review §1` 六轴全文。
 - **五条硬不变量**：
   1. **能力匹配**：不把运行时/集成验真丢给只读代理糊弄。
