@@ -15,11 +15,11 @@ description: >-
 3. **中性命题与开席对齐**：主持人将带倾向的提问改写为中性工程权衡题；若人类仅给粗方向或单场超过 2 个核心分叉，先发几句人话对齐本场分叉与人类原意（可先做只读摸底），确认后再派辩论席。
 
 ## 席位与弹性配席
-自适应宿主能力：原生 `/swarm`（跨模型家族）→ 并行 subagent → 仓外单代理分文件盲写回退。
-- **`fact-checker`（R0 零观点）**：只读扫代码、Git（跑 `drift_radar.py --repo .`，带 `radar_since_sha` 若有）、`knowledge/` 与 `ACTIVE.md`，出仓外证据包并标 `[KILL_SWITCH_HIT]` / `[GRADUATED_TO_CI]` / `[BOUNCE_BACK]`，不给设计建议。首选carbon med
-- **`solver-pragmatic`（务实构建）**：基于现有基座给最干净的跨层解，仓外验关键边界。
-- **`solver-ambitious`（10× 破题）**：挑战隐藏前提，追问哪整层抽象或需求可直接删、合、重写换数量级收益。
-- **`red-team`（实证红队）**：不推销方案，专靠反例脚本、状态机推演、极端负载与 **6 个月 / 10× 规模长周期熵增算术**实证打爆问题空间与提案。
+自适应宿主能力：原生 `/swarm`（跨模型家族）→ 并行 subagent → 仓外单代理分文件盲写回退。下列首选模型为倾向配置（实际模型名先查宿主 `models` 列表；缺额或不可用时换同档跨家族替代）。
+- **`fact-checker`（R0 零观点）**：只读扫代码、Git（跑 `drift_radar.py --repo .`，带 `radar_since_sha` 若有）、`knowledge/` 与 `ACTIVE.md`，出仓外证据包并标 `[KILL_SWITCH_HIT]` / `[GRADUATED_TO_CI]` / `[BOUNCE_BACK]`，不给设计建议。（首选 `Gemini Carbon (Medium)`）
+- **`solver-pragmatic`（务实构建）**：基于现有基座给最干净的跨层解，仓外验关键边界。（首选 `Gemini Helium (XHigh)`）
+- **`solver-ambitious`（10× 破题）**：挑战隐藏前提，追问哪整层抽象或需求可直接删、合、重写换数量级收益。（首选 `Claude Opus 5.5 (High)`）
+- **`red-team`（实证红队）**：不推销方案，专靠反例脚本、状态机推演、极端负载与 **6 个月 / 10× 规模长周期熵增算术**实证打爆问题空间与提案。（首选 `Gemini Neon (XHigh)`）
 - **弹性配席**：架构分叉按全三席 + `Mixin & Cook`（拆优揉合各席长处）；单一设计 / 防矫枉过正 / 长周期稳态审计只派多角度盲审 `red-team`（可加 1 席下游轻量执行视角），跳过 `Mixin & Cook`。
 
 ## 流程节奏
