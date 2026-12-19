@@ -27,10 +27,10 @@
   - Milestone 代码与 `plan.md` 合一提交（验证摘要附 commit 正文或 `git notes`；并行写手仅交付验绿改动、禁碰 `plan.md`，由主 Worker 合入提交）。
   - 每 Phase 末由独立干净上下文验真（无独立子代理须明标 `[同会话降级：未经独立冷审]`）；通过后在 `plan.md` 补简洁交接快照与已验代码 `HEAD` 的 `[checkpoint: <7-char-sha>]` 并单独提交 `plan.md`（**不 `--amend` 已验代码 commit**）。
   - 中间 Phase 自动推进，Final Phase 经冷 6 轴审查后交人类终局签字。
-- **归档与代谢（`ACTIVE.md <= 15`）**：
+- **归档与代谢（守 `ACTIVE.md` 上限，默认 `<= 15`）**：
   - 完结/废弃/替代轨移出 `tracks.md`，移入 `archive/<id>/` 并在 `archive/index.md` 补 1 行（彻底废弃仅补 `REJECTED-`；部分交付新轨接棒标 `Superseded` 结转未结门禁，不标 `REJECTED-`）。
   - 覆写更新 `product.md` 现状快照（**品味基线仅限人类编辑**）与 `tech-stack.md`；沉淀结论/SOP/脚本至 `knowledge/`（支持 `anchors:`，仅 Touch-on-Use 刷新）、`guides/` 与 `scripts/`（跨项目通用资产提示可毕业导出独立 Skill），清空 `.work/`。
-  - `ACTIVE.md` 守 **Code Eats Prose**：已入 CI 100% 机械拦截且报错自解释的规则，从 `ACTIVE.md` 移出并以 `GRADUATED-<slug>.md` 归档，不再抄回 `AGENTS.md`/`tech-stack.md`；自然过期直接删（Git 留史）；仅实证死胡同存 `REJECTED-<slug>.md`；超上限则同类压缩。
+  - `ACTIVE.md` 守 **Code Eats Prose**：已入 CI 100% 机械拦截且报错自解释的规则，从 `ACTIVE.md` 移出并以 `GRADUATED-<slug>.md` 归档，不再抄回 `AGENTS.md`/`tech-stack.md`；自然过期直接删（Git 留史）；仅实证死胡同存 `REJECTED-<slug>.md`；超上限先同类压缩或拆去 L1 知识卡，确需扩容经人类拍板直调 `ACTIVE.md` 顶部额度。
 
 ## 5. 本项目外部裁判命令（`L0`–`L4`）
 <!-- 由 kratos-setup 填入真实命令；空仓暂缺标 `[待骨架轨补齐]`，确属不适用标 `不适用（原因）`（勿直接删行致盲） -->
