@@ -240,6 +240,39 @@ class DriftRadarBacklogTests(unittest.TestCase):
             self.assertEqual(b2["status"], "OK")
             self.assertFalse(b2["count_drift"])
 
+    def test_commit_marker_injection_non_ascii_ledger_and_hr_backlog(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            # Non-ASCII track spec edited 3x in 48h, including commit subject containing ===COMMIT===
+            spec = "kratos/tracks/登录_20261220/spec.md"
+            commit_file(repo, spec, "v1\n", "init ===COMMIT=== spec")
+            commit_file(repo, spec, "v2\n", "rev2 ===COMMIT=== spec")
+            commit_file(repo, spec, "v3\n", "rev3")
+            # Horizontal rules `---` and chained HTML comments in BACKLOG.md must not blind rows
+            hr_backlog = (
+                "---\n"
+                "# Actionable Backlog (`2 / 30`)\n\n"
+                "| 优先级 | 待办事项 | 来源 |\n"
+                "| :--- | :--- | :--- |\n"
+                "<!-- note --> <!--\n"
+                "| P1 | commented row | x:1 |\n"
+                "-->\n"
+                "| P1 | real 1 | a.py:1 |\n"
+                "| P1 | real 2 | b.py:2 |\n"
+                "---\n"
+            )
+            commit_file(repo, "kratos/BACKLOG.md", hr_backlog, "add backlog")
+
+            proc = run_radar(repo, "--json")
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertTrue(
+                any(o["type"] == "LEDGER_THRASH" and "登录_20261220" in o["detail"] for o in data["outliers"])
+            )
+            self.assertEqual(data["backlog"]["actual_count"], 2)
+            self.assertFalse(data["backlog"]["count_drift"])
+
 
 if __name__ == "__main__":
     unittest.main()

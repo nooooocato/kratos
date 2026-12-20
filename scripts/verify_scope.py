@@ -29,6 +29,14 @@ import subprocess
 import sys
 from typing import NamedTuple
 
+from protocol_gates import (
+    PROTOCOL_REL,
+    diff_protocol_gates,
+    format_protocol_gates_line,
+    parse_protocol_gates,
+    read_protocol_worktree,
+)
+
 EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 COMMENT_LINE_RE = re.compile(r"^\s*(?://|--|/\*|\*(?:\s|$)|<!--|#(?!\[))")
@@ -39,6 +47,7 @@ DIFF_BASE_ARGS = [
     "--no-textconv",
     "--no-relative",
     "--no-renames",
+    "--inter-hunk-context=0",
     "--src-prefix=a/",
     "--dst-prefix=b/",
 ]
@@ -157,7 +166,16 @@ def count_assertions(lines: list[str], matchers: list[Matcher]) -> int:
 def run_git(repo: Path, args: list[str]) -> GitResult:
     try:
         proc = subprocess.run(
-            ["git", "-c", "core.quotepath=false", "-C", str(repo), *args],
+            [
+                "git",
+                "-c",
+                "core.quotepath=false",
+                "-c",
+                "diff.suppressBlankEmpty=false",
+                "-C",
+                str(repo),
+                *args,
+            ],
             capture_output=True,
             timeout=20,
             check=False,
@@ -305,6 +323,33 @@ def matches_any_glob(path: str, globs: list[str]) -> bool:
     return False
 
 
+def _is_plain_text_blob(repo: Path, sha: str, rel: str, *, worktree: bool = False) -> bool:
+    """Return True iff the file content exists and has no NUL byte in its first 8192 bytes."""
+    sample: bytes | None = None
+    if worktree:
+        fp = repo / rel
+        if fp.is_file():
+            try:
+                sample = fp.read_bytes()[:8192]
+            except OSError:
+                return False
+    else:
+        if sha == EMPTY_TREE_SHA:
+            return False
+        try:
+            bp = subprocess.run(
+                ["git", "-c", "core.quotepath=false", "-C", str(repo), "show", f"{sha}:{rel}"],
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            if bp.returncode == 0:
+                sample = bp.stdout[:8192]
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return False
+    return sample is not None and b"\x00" not in sample
+
+
 def analyze(
     repo: Path,
     base_sha: str,
@@ -375,7 +420,7 @@ def analyze(
                 if cur_file:
                     removed_by_file.setdefault(cur_file, []).append(raw[1:])
                 rem_old = max(0, rem_old - 1)
-            elif raw.startswith(" "):
+            elif raw.startswith(" ") or raw == "":
                 new_line += 1
                 rem_old = max(0, rem_old - 1)
                 rem_new = max(0, rem_new - 1)
@@ -524,17 +569,23 @@ def analyze(
                         }
                     )
 
+    flagged_binary_tests: set[str] = set()
     if assert_matchers and test_files:
         for tf in test_files:
             if numstat.get(tf, (0, 0, False))[2]:
-                red_flags.append(
-                    {
-                        "type": "BINARY_TEST_FILE",
-                        "file": tf,
-                        "line": None,
-                        "detail": f"`{tf}` matched `--test-glob` but git emitted a binary/no-diff patch (check `.gitattributes`)",
-                    }
-                )
+                st = status_by_file.get(tf, "")
+                head_is_text = st != "D" and _is_plain_text_blob(repo, head_sha, tf, worktree=worktree)
+                base_is_text = st not in ("A", "?") and _is_plain_text_blob(repo, base_sha, tf)
+                if head_is_text or base_is_text:
+                    flagged_binary_tests.add(tf)
+                    red_flags.append(
+                        {
+                            "type": "BINARY_TEST_FILE",
+                            "file": tf,
+                            "line": None,
+                            "detail": f"`{tf}` matched `--test-glob` but git emitted a binary/no-diff patch (check `.gitattributes`)",
+                        }
+                    )
                 continue
             add_a = count_assertions([txt for _, txt in added_by_file.get(tf, [])], assert_matchers)
             rem_a = count_assertions(removed_by_file.get(tf, []), assert_matchers)
@@ -545,6 +596,20 @@ def analyze(
                         "file": tf,
                         "line": None,
                         "detail": f"`{tf}` net assertion drop (-{rem_a} / +{add_a})",
+                    }
+                )
+
+    if guard_matchers or interactive_matchers:
+        for rel, st in sorted(status_by_file.items()):
+            if st == "D" or rel in flagged_binary_tests or not numstat.get(rel, (0, 0, False))[2]:
+                continue
+            if _is_plain_text_blob(repo, head_sha, rel, worktree=worktree):
+                red_flags.append(
+                    {
+                        "type": "MASKED_TEXT_FILE",
+                        "file": rel,
+                        "line": None,
+                        "detail": f"`{rel}` is plain text but git emitted a binary/no-diff patch (check `.gitattributes`)",
                     }
                 )
 
@@ -563,6 +628,10 @@ def analyze(
             hints.append(
                 "`--assert` needs `--test-glob <glob>` to know which changed files are tests."
             )
+        elif assert_matchers and test_globs and not test_files:
+            hints.append(
+                "`--test-glob` matched 0 changed files; `--assert` did not audit any file (check glob casing/paths)."
+            )
         elif missing:
             ext_summary = ", ".join(f"{k}({v})" for k, v in ext_counts.most_common(6))
             hints.append(
@@ -571,9 +640,51 @@ def analyze(
                 "(scope: --interactive=non-test `+` lines, --guard=all `+` lines, --assert=`-`/`+` in --test-glob; "
                 "literal by default, `re:` for regex; case-sensitive glob supporting `**/`; `--no-hints` for pure-facts)."
             )
+    elif not no_hints and ignored_count > 0 and not status_by_file:
+        hints.append(
+            f"All {ignored_count} changed file(s) were excluded by `--ignore-glob`; 0 files audited (NOT CLEAN)."
+        )
 
     oversized_files.sort(key=lambda x: -x["lines"])
-    active_audit_probes = bool(guard_matchers) or (bool(assert_matchers) and bool(test_globs))
+
+    if not worktree:
+        cur_head = run_git(repo, ["rev-parse", "--verify", "HEAD"])
+        if cur_head.returncode == 0 and cur_head.stdout.strip() == head_sha:
+            wt_st = run_git(repo, ["status", "--porcelain"])
+            dirty_lines = [ln for ln in split_lf_lines(wt_st.stdout) if ln.strip()]
+            if dirty_lines:
+                red_flags.append(
+                    {
+                        "type": "DIRTY_WORKTREE",
+                        "file": "(worktree)",
+                        "line": None,
+                        "detail": (
+                            f"working tree has {len(dirty_lines)} uncommitted change(s) while auditing `HEAD` "
+                            f"(e.g. `{dirty_lines[0].strip()[:80]}`); commit/stash before running L0-L3 or pass `--worktree`"
+                        ),
+                    }
+                )
+
+    base_proto: str | None = None
+    if base_sha != EMPTY_TREE_SHA:
+        bp = run_git(repo, ["show", f"{base_sha}:{PROTOCOL_REL}"])
+        if bp.returncode == 0:
+            base_proto = bp.stdout
+    head_proto: str | None = None
+    if worktree:
+        head_proto = read_protocol_worktree(repo)
+    else:
+        hp = run_git(repo, ["show", f"{head_sha}:{PROTOCOL_REL}"])
+        if hp.returncode == 0:
+            head_proto = hp.stdout
+    base_gates = parse_protocol_gates(base_proto) if base_proto is not None else None
+    head_gates = parse_protocol_gates(head_proto) if head_proto is not None else None
+    red_flags.extend(diff_protocol_gates(base_gates, head_gates))
+
+    has_scanned = bool(status_by_file)
+    active_audit_probes = (bool(guard_matchers) and has_scanned) or (
+        bool(assert_matchers) and bool(test_files)
+    )
     if red_flags:
         status = "ATTENTION"
     elif not active_audit_probes:
@@ -613,6 +724,7 @@ def analyze(
         "interactive_hits": interactive_hits,
         "red_flags": red_flags,
         "oversized_files": oversized_files,
+        "protocol_gates": head_gates,
         "hints": hints,
     }
 
@@ -698,6 +810,9 @@ def render_text(report: dict, top_n: int = 15) -> str:
         lines.append("- Oversized changed files:")
         for o in report["oversized_files"][:top_n]:
             lines.append(f"  - `{o['file']}` ({o['lines']}L)")
+
+    if report.get("protocol_gates") is not None:
+        lines.append(format_protocol_gates_line(report["protocol_gates"]))
 
     for hint in report["hints"]:
         lines.append(f"- **[hint]** {hint}")

@@ -689,6 +689,117 @@ class ZeroWordlistVerifyScopeTests(unittest.TestCase):
                 )
             )
 
+    def test_suppress_blank_empty_and_inter_hunk_context_cannot_desync_hunks(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            run_git(repo, "config", "diff.suppressBlankEmpty", "true")
+            run_git(repo, "config", "diff.interHunkContext", "10")
+            base = commit_files(
+                repo,
+                {
+                    "a.md": "line 1\n\nline 3\n\nline 5\n",
+                    "tests/t.test.ts": "expect(1);\nexpect(2);\n",
+                },
+                "init",
+            )
+            commit_files(
+                repo,
+                {
+                    "a.md": "line 1 changed\n\nline 3\n\nline 5 changed\n",
+                    "tests/t.test.ts": "expect(1);\n",
+                },
+                "edit md with blank context and drop test assertion",
+            )
+            proc = run_scope(
+                repo, "--base", base, "--test-glob", "tests/*", "--assert", "expect(", "--json"
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertTrue(
+                any(
+                    f["type"] == "ASSERTION_DROP" and f["file"] == "tests/t.test.ts"
+                    for f in data["red_flags"]
+                )
+            )
+
+    def test_masked_text_gitattributes_caught_while_real_binary_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(repo, {"src/app.rs": "fn main() {}\n"}, "init")
+            (repo / ".gitattributes").write_text("src/** -diff\n", encoding="utf-8")
+            (repo / "src" / "app.rs").write_text('fn main() { todo!("hidden"); }\n', encoding="utf-8")
+            (repo / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+            run_git(repo, "add", "-A")
+            run_git(repo, "commit", "-m", "mask src and add real png")
+
+            proc = run_scope(repo, "--base", base, "--guard", "todo!(", "--json")
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            flags = json.loads(proc.stdout)["red_flags"]
+            self.assertTrue(any(f["type"] == "MASKED_TEXT_FILE" and f["file"] == "src/app.rs" for f in flags))
+            self.assertFalse(any(f["file"] == "logo.png" for f in flags))
+
+    def test_real_binary_test_fixture_does_not_false_positive_binary_test_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(repo, {"tests/test_ui.py": "assert True\n"}, "init")
+            (repo / "tests" / "fixtures").mkdir(parents=True, exist_ok=True)
+            (repo / "tests" / "fixtures" / "expected.png").write_bytes(
+                b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
+            )
+            (repo / "tests" / "test_ui.py").write_text("assert True\nassert 1 == 1\n", encoding="utf-8")
+            run_git(repo, "add", "-A")
+            run_git(repo, "commit", "-m", "add real png fixture and assertion")
+
+            proc = run_scope(
+                repo, "--base", base, "--test-glob", "**/tests/*", "--assert", "assert ", "--json"
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["status"], "CLEAN")
+            self.assertEqual(data["red_flags"], [])
+
+    def test_dirty_worktree_zero_test_glob_and_ignore_all_cannot_fake_clean(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            c0 = commit_files(repo, {"src/a.py": "x = 1\n"}, "c0")
+            c1 = commit_files(repo, {"src/a.py": "x = 2\n", "tests/t.py": "assert 1\n"}, "c1")
+
+            # Wrong-case --test-glob matches 0 files -> FACTS_ONLY (NOT CLEAN) + hint
+            p_miss = run_scope(
+                repo, "--base", c0, "--test-glob", "Tests/*", "--assert", "assert", "--json"
+            )
+            self.assertEqual(p_miss.returncode, 0, p_miss.stdout + p_miss.stderr)
+            d_miss = json.loads(p_miss.stdout)
+            self.assertEqual(d_miss["status"], "FACTS_ONLY")
+            self.assertTrue(any("matched 0" in h for h in d_miss["hints"]))
+
+            # --ignore-glob "*" + --guard -> FACTS_ONLY (NOT CLEAN)
+            p_ign = run_scope(
+                repo, "--base", c0, "--ignore-glob", "*", "--guard", "todo", "--json"
+            )
+            self.assertEqual(p_ign.returncode, 0, p_ign.stdout + p_ign.stderr)
+            self.assertEqual(json.loads(p_ign.stdout)["status"], "FACTS_ONLY")
+
+            # Dirty worktree while auditing HEAD -> DIRTY_WORKTREE (exit 2)
+            (repo / "src" / "a.py").write_text("x = 999\n", encoding="utf-8")
+            p_dirty = run_scope(repo, "--base", c0, "--guard", "todo", "--json")
+            self.assertEqual(p_dirty.returncode, 2, p_dirty.stdout + p_dirty.stderr)
+            self.assertTrue(
+                any(f["type"] == "DIRTY_WORKTREE" for f in json.loads(p_dirty.stdout)["red_flags"])
+            )
+
+            # Historical --head (not current HEAD) with dirty worktree does NOT false-alarm DIRTY_WORKTREE
+            c2 = commit_files(repo, {"src/a.py": "x = 3\n"}, "c2")
+            (repo / "src" / "a.py").write_text("x = 4\n", encoding="utf-8")
+            p_hist = run_scope(repo, "--base", c0, "--head", c1, "--guard", "todo", "--json")
+            self.assertEqual(p_hist.returncode, 0, p_hist.stdout + p_hist.stderr)
+            self.assertNotEqual(c1, c2)
+            self.assertEqual(json.loads(p_hist.stdout)["status"], "CLEAN")
+
 
 if __name__ == "__main__":
     unittest.main()

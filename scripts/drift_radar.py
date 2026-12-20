@@ -27,6 +27,15 @@ import statistics
 import subprocess
 import sys
 
+from protocol_gates import (
+    PROTOCOL_REL,
+    format_protocol_gates_line,
+    parse_protocol_gates,
+    read_protocol_worktree,
+    skip_yaml_frontmatter,
+    strip_html_comments_line,
+)
+
 DEFAULT_WATCH_GLOBS = ("kratos/decisions/ACTIVE.md", "kratos/tracks/*/spec.md")
 DEFAULT_IGNORE_GLOBS = ("*.lock", "*-lock.json", "*-lock.yaml", "*.lockfile", ".work/*")
 ANCHOR_RE = re.compile(r"^\s*anchors\s*:\s*\[([^\]]*)\]", re.IGNORECASE)
@@ -51,7 +60,7 @@ class KratosArgParser(argparse.ArgumentParser):
 def run_git(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(
-            ["git", "-C", str(repo), *args],
+            ["git", "-c", "core.quotepath=false", "-C", str(repo), *args],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -108,14 +117,14 @@ def parse_commits(repo: Path, days: int, since_sha: str = "", has_commits: bool 
     git_args = ["log", f"--since={days}.days"]
     if since_sha:
         git_args.append(f"{since_sha}..HEAD")
-    git_args.extend([f"--pretty=format:===COMMIT===%n{fmt}", "--numstat", "--no-merges"])
+    git_args.extend([f"--pretty=format:%x1e{fmt}", "--numstat", "--no-renames", "--no-merges"])
     proc = run_git(repo, git_args)
     if proc.returncode != 0:
         err = proc.stderr.strip() or f"git {' '.join(git_args[:3])} failed"
         raise RuntimeError(f"{err}. Next: inspect repo with `git status` or retry with --days 7.")
 
     commits: list[dict] = []
-    for block in proc.stdout.split("===COMMIT==="):
+    for block in proc.stdout.split("\x1e"):
         lines = [ln for ln in block.splitlines() if ln.strip()]
         if not lines:
             continue
@@ -256,12 +265,7 @@ def scan_backlog_status(repo: Path) -> dict | None:
         return None
 
     lines = raw.splitlines()
-    start_idx = 0
-    if lines and lines[0].strip() == "---":
-        for idx in range(1, len(lines)):
-            if lines[idx].strip() in ("---", "..."):
-                start_idx = idx + 1
-                break
+    start_idx = skip_yaml_frontmatter(lines)
 
     header_count: int | None = None
     cap = 30
@@ -279,35 +283,32 @@ def scan_backlog_status(repo: Path) -> dict | None:
                 in_fence_char = ""
                 in_fence_len = 0
             continue
-        if in_html_comment:
-            if "-->" in s:
-                in_html_comment = False
-            continue
-        fm = FENCE_OPEN_RE.match(s)
-        if fm and not (fm.group(1)[0] == "`" and "`" in s[len(fm.group(1)):]):
-            in_fence_char = fm.group(1)[0]
-            in_fence_len = len(fm.group(1))
-            in_table_body = False
-            continue
-        if s.startswith("<!--"):
-            if "-->" not in s[4:]:
-                in_html_comment = True
+        if not in_html_comment:
+            fm = FENCE_OPEN_RE.match(s)
+            if fm and not (fm.group(1)[0] == "`" and "`" in s[len(fm.group(1)):]):
+                in_fence_char = fm.group(1)[0]
+                in_fence_len = len(fm.group(1))
+                in_table_body = False
+                continue
+        visible, in_html_comment = strip_html_comments_line(ln, in_html_comment)
+        vs = visible.strip()
+        if not vs:
             continue  # Preserve in_table_body across standalone comments inside/around tables
-        if not found_heading and s.startswith("#"):
+        if not found_heading and vs.startswith("#"):
             found_heading = True
-            matches = BACKLOG_COUNT_RE.findall(s)
+            matches = BACKLOG_COUNT_RE.findall(vs)
             if matches:
                 header_count = int(matches[-1][0])
                 cap = int(matches[-1][1])
             in_table_body = False
             continue
-        if not s.startswith("|"):
+        if not vs.startswith("|"):
             in_table_body = False
             continue
-        if TABLE_SEP_RE.match(s):
+        if TABLE_SEP_RE.match(vs):
             in_table_body = True
             continue
-        if in_table_body and any(ch not in "| \t:-" for ch in s):
+        if in_table_body and any(ch not in "| \t:-" for ch in vs):
             actual_count += 1
 
     near_threshold = 0 if cap <= 0 else max(1, math.ceil(cap * 0.8))
@@ -327,6 +328,14 @@ def scan_backlog_status(repo: Path) -> dict | None:
         "status": status,
         "count_drift": header_count is not None and header_count != actual_count,
     }
+
+
+def scan_protocol_gates_status(repo: Path) -> dict | None:
+    """Inspect optional kratos/PROTOCOL.md §5 for missing, unfilled, TBD, or bare N/A gates."""
+    raw = read_protocol_worktree(repo)
+    if raw is None:
+        return None
+    return parse_protocol_gates(raw)
 
 
 def analyze(
@@ -435,6 +444,7 @@ def analyze(
     rejected = scan_rejected_decisions(repo)
     stale_cards = scan_stale_knowledge(repo)
     backlog = scan_backlog_status(repo)
+    protocol_gates = scan_protocol_gates_status(repo)
 
     return {
         "repo": str(repo.resolve()),
@@ -451,6 +461,7 @@ def analyze(
         "stale_knowledge": stale_cards,
         "rejected_decisions": rejected,
         "backlog": backlog,
+        "protocol_gates": protocol_gates,
     }
 
 
@@ -515,6 +526,9 @@ def render_text(report: dict, top_n: int = 5) -> str:
             )
         suffix = f" **[{' | '.join(tags)}]**" if tags else " (OK)"
         lines.append(f"- Backlog (`{bl['file']}`): {bl['actual_count']} / {bl['cap']}{suffix}")
+    pg = report.get("protocol_gates")
+    if pg is not None:
+        lines.append(format_protocol_gates_line(pg))
     return "\n".join(lines)
 
 

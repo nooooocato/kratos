@@ -29,8 +29,8 @@
 - **绿灯精修（Shape & Fine）**：测试全绿后对照 `product.md` 削废码、清旧路径（Zero Bonsai），复跑门禁。
 - **提交与阶段冷验**：
   - Milestone 代码与 `plan.md` 合一提交（验证摘要附 commit 正文或 `git notes`；并行写手仅交付验绿改动、禁碰 `plan.md` 与 `BACKLOG.md`，由主 Worker 合入提交）。
-  - 每 Phase 末由独立干净上下文验真（无独立子代理须明标 `[同会话降级：未经独立冷审]`）；通过后在 `plan.md` 补简洁交接快照、持久证据锚点（`HEAD` SHA、可重跑命令/退出码与 1 行摘要；`.work/` 产物仅归档前有效）与 `[checkpoint: <7-char-sha>]` 并单独提交 `plan.md`（**不 `--amend` 已验代码 commit**）。
-  - 中间 Phase 自动推进，Final Phase 经冷 6 轴审查后交人类终局签字。
+  - 每 Phase 末由独立干净上下文验真；通过后在 `plan.md` 补简洁交接快照、持久证据锚点（`HEAD` SHA、可重跑命令/退出码与 1 行摘要；`.work/` 产物仅归档前有效）与 `[checkpoint: <7-char-sha>]`（取已验代码 commit）并单独提交 `plan.md`（**不 `--amend` 已验代码 commit**）。
+  - 中间 Phase 自动推进，Final Phase 经冷 6 轴审查后交人类终局签字；**有独立子代理时禁主动降级**，确无独立子代理时终局审优先提示人类另开冷窗，确无法另开方可同会话代跑，且须在报告顶部与 `plan.md` 对应 Phase/终局区均标 `[DEGRADED: same-session review]`。
 - **归档与代谢（守 `ACTIVE.md` 与 `BACKLOG.md` 顶部额度）**：
   - 完结/废弃/替代轨移出 `tracks.md`，移入 `archive/<id>/` 并在 `archive/index.md` 补 1 行（彻底废弃仅补 `REJECTED-`；部分交付新轨接棒标 `Superseded` 结转未结门禁，不标 `REJECTED-`）。
   - 覆写更新 `product.md` 现状快照（**品味基线仅限人类编辑**）与 `tech-stack.md`；沉淀结论/SOP/脚本至 `knowledge/`（支持 `anchors:`，仅 Touch-on-Use 刷新）、`guides/` 与 `scripts/`（跨项目通用资产提示可毕业导出独立 Skill），清空 `.work/`。
@@ -38,10 +38,15 @@
   - `BACKLOG.md` 守动态额度（L1 按需读，1 行 1 项，顶部维护 `<N> / <上限>`，默认 `30`）：升入 Track 在建轨提交移出，Tiny Bypass 修完/过期直接删行留 Git 史（不计入 `1–2 文件` 上限，禁留已完成墓碑行），远期降级入 `product-ambitions.md`（`[Horizon]`）；每次增删同步顶部计数，**达到 `>= 80%` 或满额时主动提醒人类清理、代谢或拍板调高顶部额度**（满额新增前须先腾位或扩容）；严禁并行写手直改或混入业务 Milestone 提交。
 
 ## 5. 本项目外部裁判命令（`L0`–`L4`）
-<!-- 由 kratos-setup 填入真实命令；空仓暂缺标 `[待骨架轨补齐]`，确属不适用标 `不适用（原因）`（勿直接删行致盲） -->
+<!-- 由 kratos-setup 填入真实命令；暂缺标 `[TBD: bootstrap]`，确属永远不适用标 `N/A (<reason>)`（L1.5 可选可删，其余勿删行） -->
 - `L0` 快速单测：`<cmd>`
 - `L1` 契约/边界：`<cmd>`
 - `L1.5` 无头仿真/外置裁判 *(可选)*：`<cmd>`
 - `L2` 集成/静态分析/格式化：`<cmd>`
 - `L3` 实机/端到端黑盒 vs 纯净性能 *(物理隔离)*：`<cmd>`
 - `L4` 覆盖率/重复度/结构健康 *(骨架落地后补齐)*：`<cmd>`
+
+**门禁契约**：
+- **禁擅改**：未经人类拍板，禁止删改、弱化或将已配 `§5` 命令降级为 `N/A`/`[TBD: bootstrap]`。
+- **判 `Blocked`**：非纯文档轨（触及源码/脚本/构建或运行配置）的 `L0`/`L1`，或涉交互改动且未签放弃清单的 `L3`，若缺失、为 `<cmd>`/`[TBD: bootstrap]`/裸 `N/A`，或既有 `N/A (<reason>)` 已因演进过期，须判 `Blocked`。
+- **入非阻断盲区**：其余未触发 `Blocked` 的缺口（`L0`–`L4` 不含可选 `L1.5` 中缺失、`<cmd>`、`[TBD: bootstrap]`、裸 `N/A` 或已签放弃清单项）不阻断 `Pass`，但须显式呈报人类，并同步核查既有 `N/A (<reason>)` 是否过期。

@@ -11,7 +11,7 @@ description: >-
 
 ## 1. 启动体检：L0 加载 + Git 绕圈雷达
 1. 按 `PROTOCOL.md §1` 加载 L0 与相关 L1（含 `BACKLOG.md` 扫待吸收项；`product-ambitions.md` 仅参照防焊死）。
-2. 跑外部雷达：`python <plugin_dir>/scripts/drift_radar.py --repo .`（若 `tracks.md` 记有 `radar_since_sha` 则附 `--since-sha <sha>`；`exit 2 = STAT_OUTLIER` 非脚本报错，另留意其输出的 `BACKLOG.md` 近满/满额或计数漂移提示；无脚本则查近 14 天 `git log` 与 `decisions/archive/`）。
+2. 跑外部雷达：`python <plugin_dir>/scripts/drift_radar.py --repo .`（若 `tracks.md` 记有 `radar_since_sha` 则附 `--since-sha <sha>`；`exit 2 = STAT_OUTLIER` 非脚本报错，另留意其输出的 `BACKLOG.md` 额度与 `PROTOCOL.md §5` 缺口提示；无脚本则查近 14 天 `git log` 与 `decisions/archive/`）。
 3. **命中 `PROTOCOL.md §3` 绕圈或语义否决回摆即停机（HITL #3）**：亮出 Git 与旧否决事实，请人类四选一：
    - (a) 书面签**放弃清单**砍需求；(b) 转 `kratos-spike` 先造裁判；(c) 给新实测推翻旧前提；(d) 确认为已批准回滚/已知重构热点，亮明边界显式放行。
    - 结案后将风暴末尾（建轨提交前）的 `HEAD` SHA 记入 `kratos/tracks.md` 顶部 `<!-- radar_since_sha: <sha> -->`。
@@ -25,7 +25,7 @@ description: >-
 - **需求互斥**：讲清“保 A 牺牲什么”，签清 **必保清单 + 放弃清单（Sacrifice List）**。
 - **解法真分叉（不开 `council` 时）**：并列 2 条真实互斥路线（各附必删旧路径与放弃项）拍死一条，**禁止单模型无红队强行缝合两套机制**。
 - 不默认前序未勾门禁已通过，未结门禁显式结转入新 `spec.md`。
-- **裁判与驱动缺口显性化**：若 `PROTOCOL.md §5` 存在 `[待骨架轨补齐]` 或缺失 `L2`/`L3`/`L4`（未标 `不适用`、本轨非纯文档），或涉及 UI/CLI/API 或有状态交互却缺工作区隔离验证驱动（见 `PROTOCOL.md §4`），在此向人类亮明——编入首个前置 Milestone 安装并由 `kratos-work` 落地后回写 §5，或明确签入「放弃清单」，禁静默跳过或拖到验真期撞 `Blocked`。
+- **裁判与驱动缺口显性化**：对照 `PROTOCOL.md §5` 门禁契约（含 `drift_radar` 标出的缺口与 `N/A (<reason>)` 过期项）及本轨交互驱动需求向人类亮明：非纯文档轨的 `L0`/`L1` 须编入首个前置 Milestone 落地回写 §5（不可签放弃清单）；`L2`–`L4` 或交互驱动编入前置 Milestone 或签入「放弃清单」，禁拖到验真期撞 `Blocked`。
 
 ## 4. 落盘 `spec.md` 与 `plan.md`（含 `Drain` 切点）
 请人类确认前先在顶部给简洁人话 Double-Check（见 `PROTOCOL.md §4`）；**若雷达本轮输出了已核销热点、关联 `[Stale?]` 知识卡或非空否决清单，须在此公开澄清，不静默吞警告**。确认后落盘 `kratos/tracks/<slug>_YYYYMMDD/` 并更新 `tracks.md`：

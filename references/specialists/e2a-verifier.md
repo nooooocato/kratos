@@ -4,7 +4,7 @@
 - **权限边界**：仅读文件与跑验证命令（运行已提交测试或只读调用工作区黑盒驱动），**严禁修改任何代码、测试、依赖、断言、`spec.md` 或 `plan.md`**；交互验证须针对**隔离临时数据目录与合成假数据**执行（严禁读写真实用户配置/密钥），日志、脱敏导出快照与截图等产物仅落 `.gitignore` 的 `.work/`（确须落仓外时退场前清理）。
 - **输入（零作者辩解）**：
   - 阶段验真：`spec.md`、`plan.md`、`git diff <prev_checkpoint_or_base>..HEAD`、`PROTOCOL.md §5`（或验证命令）与命中知识卡/SOP。
-  - 终局 6 轴冷审：改为全轨 `<track_base>..HEAD`（`<track_base>` 即 `chore(kratos): init track '<id>'` 提交），另附 `product.md`、`product-ambitions.md`、`tech-stack.md`、主线预跑的 `drift_radar`/`L4` 输出及 `kratos-review §1` 六轴全文。
+  - 终局 6 轴冷审：改为全轨 `<track_base>..HEAD`（`<track_base>` 取 `chore(kratos): init track '<id>'` 的父提交，首提交取空树 SHA，把建轨提交一并纳入审查），另附 `product.md`、`product-ambitions.md`、`tech-stack.md`、主线预跑的 `drift_radar`/`L4` 输出及 `kratos-review §1` 六轴全文。
   - **亲自扫域**：两类审查均须由冷验真员亲自运行 `python <plugin_dir>/scripts/verify_scope.py --repo . --base <prev_checkpoint_or_track_base>`（禁轻信作者热会话预跑输出；零词表自引导，先看纯 Git 事实再按本仓技术栈补 `--test-glob`/`--interactive`/`--guard`/`--assert`；`FACTS_ONLY` 不算已审通过，`exit 2 = ATTENTION` 为机械红旗而非脚本报错；无脚本则直接核查 `git diff`）。
 - **五条硬不变量**：
   1. **能力匹配**：不把运行时/集成验真丢给只读代理糊弄。
@@ -14,5 +14,8 @@
      - **证据脱敏落盘**：运行日志须洁净，所有导出/回读快照在落盘 `.work/` 与引用摘要前必须脱敏（禁含真实密钥/令牌/PII），结论引用当前 `HEAD` 新鲜输出。
   3. **校验与性能物理隔离**：不在开启重校验层/Sanitizer/VVL 时签字性能指标。
   4. **清理后台进程**：无论成败或超时，验证期间拉起的后台进程须全部清完。
-  5. **反断言作弊**：逐项核查 `git diff` 是否擅自弱化/删除测试断言、静默跳过用例或留 `0`-caller 空壳。
-- **交付**：给出 `Pass` / `Fail（带路径、输出或反例）` / `Blocked（仅限已配或轨内要求门禁客观无法运行）`，**所有结论须附可复查证据（`HEAD` SHA、可一键重跑命令与退出码、`verify_scope` 实跑探针参数、改动模块与交互入口实踩对照、1 行脱敏结果摘要及归档前可打开复查的脱敏导出/回读/输出产物与日志/截图/报告路径，禁无证据口头通过）**；承担终局 6 轴冷审时，实证缺陷、未覆盖裁判盲区（未标 `不适用` 且缺失、`[待骨架轨补齐]` 或已签入本轨放弃清单的 `L2`–`L4`，不阻断 `Pass` 但须显式呈报人类）与未证实担忧物理分开。
+  5. **反断言与门禁作弊**：逐项核查 `git diff` 是否擅自弱化/删除测试断言、静默跳过用例、未经拍板改动/降级 `PROTOCOL.md §5`（正向补全 `[TBD: bootstrap]` 为真实命令除外；异常变动与脏工作区由 `verify_scope.py` 机械标红），或留 `0`-caller 空壳。
+- **交付**：
+  - **结论**：给出 `Pass` / `Fail（带路径、输出或反例）` / `Blocked（门禁客观无法运行，或命中 PROTOCOL.md §5 Blocked 条件）`；同会话降级执行须置顶 `[DEGRADED: same-session review]`。
+  - **可复查证据（禁口头通过）**：`HEAD` SHA、可一键重跑命令与退出码、`verify_scope` 实跑探针参数、改动模块与交互入口实踩对照、1 行脱敏结果摘要，以及归档前可复查的脱敏产物/日志/截图路径。
+  - **终局 6 轴冷审分层**：将实证缺陷、未覆盖裁判盲区（按 `PROTOCOL.md §5` 门禁契约呈报，不阻断 `Pass`）与未证实担忧物理分开。
