@@ -31,7 +31,7 @@
   - Milestone 代码与 `plan.md` 合一提交（验证摘要附 commit 正文或 `git notes`；并行写手仅交付验绿改动、禁碰 `plan.md` 与 `BACKLOG.md`，由主 Worker 合入提交）。
   - 每 Phase 末由独立干净上下文验真；通过后在 `plan.md` 补简洁交接快照、持久证据锚点（`HEAD` SHA、可重跑命令/退出码与 1 行摘要；`.work/` 产物仅归档前有效）与 `[checkpoint: <7-char-sha>]`（取已验代码 commit）并单独提交 `plan.md`（**不 `--amend` 已验代码 commit**）。
   - **终局审查与前置手测**：中间 Phase 自动推进；Final Phase 默认切入全轨 `<track_base>..HEAD` 冷 6 轴审查（契约与放弃清单 / Zero Bonsai / 边界与结构 / 正确并发与安全 / 品味 / 外部裁判反作弊）并停等人类签字。若签了 `L3` 放弃清单或人类要求前置手测，先经 Phase 冷验留 `[checkpoint]` 交人类手测（打回修复后须交还人类复测确认，或经其同意合并至终局签字），再进终局 6 轴审查。
-  - **修复重停与降级口径**：终局审查或人类实测触发修复时，须对 `<pre_fix_HEAD>..HEAD` 补跑冷验、刷新摘要与 `[checkpoint]` 后**重新停等**；有独立子代理禁主动降级，确无子代理时终局审优先提示人类另开冷窗，确无法另开方可同会话代跑，且须在报告顶部与 `plan.md` 对应 Phase/终局区均标 `[DEGRADED: same-session review]`。
+  - **收尾、修复重停与降级口径**：进终局停等前可先对本轨零分叉确定性手尾独立提交收净（禁擅改契约/品味/分叉或轨外代码，轨外入 `BACKLOG` 候选）并在顶置摘要明账列 SHA；凡收尾或审后修复，均须对照未结项补跑 `<pre_fix_HEAD>..HEAD` 独立冷验、刷新摘要与 `[checkpoint]` 后**停等签字**。有独立子代理禁主动降级，确无子代理时终局审优先提示人类另开冷窗，确无法另开方可同会话代跑，且须在报告顶部与 `plan.md` 对应 Phase/终局区均标 `[DEGRADED: same-session review]`。
 - **归档与代谢（须在人类审阅最新终局报告/复验摘要后明确放行，审前/修前预授权不生效，严禁擅自归档或清 `.work/`）**：
   - 完结/废弃/替代轨移出 `tracks.md`，移入 `archive/<id>/` 并在 `archive/index.md` 补 1 行（归档前补齐 `plan.md` 终局区验证摘要与 `[DEGRADED]` 锚点；彻底废弃跳过 `product.md` 现状覆写、仅补 `REJECTED-`；部分交付新轨接棒标 `Superseded` 保 `[Live]` 结转未结门禁、不标 `REJECTED-`）。
   - 覆写更新 `product.md` 现状快照（**品味基线仅限人类编辑**）与 `tech-stack.md`；沉淀结论/SOP/脚本至 `knowledge/`（支持 `anchors:`，仅 Touch-on-Use 刷新）、`guides/` 与 `scripts/`（跨项目通用资产提示可毕业导出独立 Skill），清空 `.work/`。
