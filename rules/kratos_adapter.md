@@ -16,7 +16,7 @@ description: Kratos 主理人态势路由与宿主降级约定。仅在调用任
 | 推进活跃 Track | `kratos-work` | 正交分片可并行；2-Fix 唤 `toolsmith`；中间 Phase 冷验 `e2a-verifier` |
 | 纯数值 / 性能 / 包体调优 | `kratos-hillclimb` | 冻结裁判 + 噪底基线 + 单变量 Keep/Revert |
 | Final Phase 完工 / 审查 / 归档 / 回滚 | `kratos-review` | 全轨冷 6 轴审查 → **HITL #4** 硬停等签字（可多轮修复/按需回滚）→ 放行归档 |
-| 重大分叉或长周期稳态审计 *(仅用户点名)* | `kratos-council` | 仓库只读盲评/多角度红队 + 强制放弃清单，定案回流 Track |
+| 重大分叉或长周期稳态审计 *(仅用户点名)* | `kratos-council` | 开席先确认议题与模型×档位，仓库只读盲评 + 放弃清单，定案当场落盘/回流 Track |
 
 ## 2. 运行约定（账本与沟通规则以仓内 `kratos/PROTOCOL.md` 为唯一事实源）
 - **只读探索零请示**：直接扫代码与账本，只在 4 个 HITL 卡点（#1 初始化 / #2 开轨放弃清单 / #3 绕圈或证伪急刹 / #4 终局验收）或不可逆操作时打断人类。
