@@ -20,6 +20,7 @@ description: Kratos 主理人态势路由与宿主降级约定。仅在调用任
 
 ## 2. 运行约定（账本与沟通规则以仓内 `kratos/PROTOCOL.md` 为唯一事实源）
 - **只读探索零请示**：直接扫代码与账本，只在 4 个 HITL 卡点（#1 初始化 / #2 开轨放弃清单 / #3 绕圈或证伪急刹 / #4 终局验收）或不可逆操作时打断人类。
-- **路径与宿主降级**：`<plugin_dir>` 由当前 `SKILL.md` 向上两级定位；有独立子代理时禁主动降级，确无子代理或 `/swarm` 时主理人可代跑特种兵但守其隔离边界，同会话验真按 `PROTOCOL.md §4` 标注 `[DEGRADED: same-session review]`。
+- **路径与宿主降级**：`<plugin_dir>` 由当前 `SKILL.md` 向上两级定位（特种兵卡均在 `<plugin_dir>/references/specialists/`）；有独立子代理时禁主动降级，确无子代理或 `/swarm` 时主理人可代跑特种兵但守其隔离边界，同会话验真按 `PROTOCOL.md §4` 标注 `[DEGRADED: same-session review]`。
+- **按角分档（效率×质量）**：派发特种兵或 `/swarm` 前查 `<plugin_dir>/references/agy-models.md`（**禁注入子代理**），破除盲目 `inherit`——日常特种兵静默在 **Gemini 系列**内按角选档（**裁判档位严禁低于写手**，未经人类点名禁动 Claude）；启用 `/swarm` 须已开启或经人类同意，并在派工前（可并入 HITL #2）亮明 `分片/裁判 → 模型×档位` 过目拍板。
 - **跨 OS 卫生**：POSIX 用 `./` 与 `VAR=val <cmd>`；Windows PowerShell 用 `.\` 与 `$env:VAR="val"; <cmd>`；本机参数放 `.gitignore` 的 `AGENTS.local.md`。
 - **全局插件隔离**：业务项目会话未经人类明示要求，**严禁修改 `<plugin_dir>` 全局插件**；项目专有门禁、日志格式与报告文件名只写进本仓 `kratos/PROTOCOL.md` 或 `kratos/guides/`。
