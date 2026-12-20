@@ -15,14 +15,14 @@ description: >-
 - **起跑线非只读牢笼**：起始锚点仅省去盲扫并标明禁改区，遇报错追根因允许按需读表外调用链，不靠猜 API。
 
 ## 2. 里程碑自治内循环
-- **并行纪律**：同 Phase 文件边界完全正交的 Milestone 可用 `/swarm`（写手 `workspace: "share"`，读/验 `inherit`）或仓外 `git worktree` 并行推进，存在耦合则坚决串行；**一文件一写手、禁止并行改 `plan.md`**，合入验绿后由主 Worker 统一勾 `[x]` 提交，退场无论成败清理隔离环境与临时分支。**干净上下文透传**：子代理/`/swarm` 写手默认看不到本 Skill，派发 brief 须显式令其先读仓内 `AGENTS.md` 与 `kratos/PROTOCOL.md §4`（TDD/断言锁/精修），并写清目标 spec 锚点、文件所有权、验收命令与提交归属（禁碰 `plan.md`，由主 Worker 合入提交）。
+- **并行纪律**：同 Phase 文件边界完全正交的 Milestone 可用 `/swarm`（写手 `workspace: "share"`，读/验 `inherit`）或仓外 `git worktree` 并行推进，存在耦合则坚决串行；**一文件一写手、禁止并行改 `plan.md` 与 `BACKLOG.md`**，合入验绿后由主 Worker 统一勾 `[x]` 提交，退场无论成败清理隔离环境与临时分支。**干净上下文透传**：子代理/`/swarm` 写手默认看不到本 Skill，派发 brief 须显式令其先读仓内 `AGENTS.md` 与 `kratos/PROTOCOL.md §4`（TDD/断言锁/精修），并写清目标 spec 锚点、文件所有权、验收命令与提交归属（禁碰 `plan.md` 与 `BACKLOG.md`，由主 Worker 合入提交）。
 
 逐项推进待完成 Milestone（标 `[~]`）：
-1. **TDD 与断言锁**：逻辑、协议与状态机先写失败测试再实现，按持久模块/领域边界组织测试（禁按临时 Milestone/Track 编号堆大杂烩），测外部行为少打 Mock；涉及 UI/CLI/API 或有状态交互时，验证驱动只装入工作区隔离 dev 依赖 / `.venv` / 非发布脚本（严禁混入生产依赖、全局安装或埋生产测试后门；前置驱动/裁判 Milestone 落地可跑后立刻回写 `PROTOCOL.md §5`，中途发现缺驱动须补前置 Milestone 或上报，禁静默降级），并同步提交覆盖本阶段全部新增/改动交互入口的真实 E2E 用例（用隔离假数据；持久化状态须先重载再经程序导出/查询/界面回读断言，无状态 CLI/只读 UI 核验真实输入→输出/渲染产物）；**测试跑出预期红灯落盘后即锁定，未经人类允许严禁删改弱化断言**（获批修改既有断言须在 `plan.md` 留备注防冷审误报）。纯数值/性能调优切入 `kratos-hillclimb`。
+1. **TDD 与断言锁**：按 `PROTOCOL.md §4` 跑红绿 TDD、按持久模块边界组织测试并锁定既有断言（获批改断言须在 `plan.md` 留备注）。涉及 UI/CLI/API 或有状态交互时，工作区隔离驱动落地可跑后立刻回写 `PROTOCOL.md §5`（中途缺驱动补前置 Milestone 或上报，禁静默降级、禁进生产依赖/全局安装/埋生产测试后门），并提交覆盖全部新增/改动交互入口的真实 E2E 用例（标准见 `PROTOCOL.md §4`）。纯数值/性能调优切入 `kratos-hillclimb`。
 2. **摩擦中断 → Toolsmith**：内部状态靠猜、日志不足或**同一故障连修 2 轮未收敛**时，立刻停堆补丁，派 `toolsmith.md`（无可执行子代理则直接在 `.work/tools/` 自造自测，不改业务码）造最小诊断探针/复现脚本；跨提交回归可用 `git bisect` 二分，结束须恢复正常分支。若实测证伪 `spec.md` 前提或撞上 `PROTOCOL.md §3` 阈值，带证据升级找人类。
 3. **Shape & Fine 减法精修**：绿灯后对照 `product.md` 削防御性废码、拉平嵌套、确认 Zero Bonsai，复跑门禁全绿。
 4. **原子提交**：将代码与 `plan.md`（标 `[x]`）合并为单次提交，验证摘要附 commit 正文或 `git notes`。
-- **轨外发现不扩 scope**：施工中顺手发现但超出本轨边界的近期缺陷或技术债，不顺手修改本轨范围，直接以 1 行记入 `kratos/BACKLOG.md`（取 `next_id` 并更新顶部计数）；若已满额 `30 / 30`，**禁止**在当前 Track 分支夹带无关 Tiny Bypass 代码提交，只可合并明显重复项或记入 Phase 报告请人类裁决腾位/扩容。
+- **轨外发现不扩 scope**：施工中顺手发现但超出本轨边界的近期缺陷或债，**严禁并行写手直改 `BACKLOG.md` 或混入业务 Milestone 提交**（防冲突与 `git revert` 蒸发）；先记在 Phase 交接/报告，由主 Worker 按 `PROTOCOL.md §4` 单独 `chore(kratos)` 提交落盘（或归档时在 `kratos-review` 统一落盘），同步顶部计数并在 `>= 80%` 或满额时提醒人类裁决（满额禁在当前 Track 分支夹带无关 Tiny Bypass 代码）。
 
 ## 3. Phase 完结：冷验交接与终局转 Review
 1. **中间 Phase**：

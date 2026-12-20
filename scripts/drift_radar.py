@@ -20,6 +20,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 import fnmatch
 import json
+import math
 from pathlib import Path
 import re
 import statistics
@@ -29,6 +30,9 @@ import sys
 DEFAULT_WATCH_GLOBS = ("kratos/decisions/ACTIVE.md", "kratos/tracks/*/spec.md")
 DEFAULT_IGNORE_GLOBS = ("*.lock", "*-lock.json", "*-lock.yaml", "*.lockfile", ".work/*")
 ANCHOR_RE = re.compile(r"^\s*anchors\s*:\s*\[([^\]]*)\]", re.IGNORECASE)
+BACKLOG_COUNT_RE = re.compile(r"[\(（]\s*`?(\d+)\s*/\s*(\d+)`?\s*[\)）]")
+FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})")
+TABLE_SEP_RE = re.compile(r"^\|\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?$")
 
 
 class KratosArgParser(argparse.ArgumentParser):
@@ -65,8 +69,8 @@ def run_git(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
         ) from exc
 
 
-def validate_repo_and_sha(repo: Path, since_sha: str) -> bool:
-    """Validate repo & optional since_sha. Returns False on 0-commit unborn HEAD."""
+def validate_repo_and_sha(repo: Path, since_sha: str) -> tuple[Path, bool]:
+    """Validate repo & optional since_sha. Returns (repo_root, has_commits)."""
     if not repo.exists() or not repo.is_dir():
         raise RuntimeError(
             f"repo path does not exist or is not a directory: {repo}. "
@@ -78,25 +82,27 @@ def validate_repo_and_sha(repo: Path, since_sha: str) -> bool:
             f"not a git repository: {repo.resolve()}. "
             "Next: pass --repo <git-root> or fall back to manual history review."
         )
-    head = run_git(repo, ["rev-parse", "--verify", "HEAD"])
+    top = run_git(repo, ["rev-parse", "--show-toplevel"])
+    repo_root = Path(top.stdout.strip()) if (top.returncode == 0 and top.stdout.strip()) else repo.resolve()
+    head = run_git(repo_root, ["rev-parse", "--verify", "HEAD"])
     if head.returncode != 0:
         if since_sha:
             raise RuntimeError(
                 f"invalid --since-sha '{since_sha}' in a zero-commit repo. Next: omit --since-sha."
             )
-        return False
+        return repo_root, False
     if since_sha:
-        ver = run_git(repo, ["rev-parse", "--verify", f"{since_sha}^{{commit}}"])
+        ver = run_git(repo_root, ["rev-parse", "--verify", f"{since_sha}^{{commit}}"])
         if ver.returncode != 0:
             raise RuntimeError(
                 f"invalid or unreachable --since-sha '{since_sha}' (possibly rebased/typo). "
                 "Next: verify with `git rev-parse --verify <sha>`, or omit --since-sha and refresh `radar_since_sha` in kratos/tracks.md."
             )
-    return True
+    return repo_root, True
 
 
-def parse_commits(repo: Path, days: int, since_sha: str = "") -> list[dict]:
-    if not validate_repo_and_sha(repo, since_sha):
+def parse_commits(repo: Path, days: int, since_sha: str = "", has_commits: bool = True) -> list[dict]:
+    if not has_commits:
         return []
     fmt = "%H%x1f%at%x1f%ae%x1f%s"
     git_args = ["log", f"--since={days}.days"]
@@ -239,6 +245,90 @@ def scan_stale_knowledge(repo: Path) -> list[dict]:
     return stale
 
 
+def scan_backlog_status(repo: Path) -> dict | None:
+    """Inspect optional kratos/BACKLOG.md for actual row count, cap proximity (>=80%), and count drift."""
+    bf = repo / "kratos/BACKLOG.md"
+    if not bf.is_file():
+        return None
+    try:
+        raw = bf.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff")
+    except OSError:
+        return None
+
+    lines = raw.splitlines()
+    start_idx = 0
+    if lines and lines[0].strip() == "---":
+        for idx in range(1, len(lines)):
+            if lines[idx].strip() in ("---", "..."):
+                start_idx = idx + 1
+                break
+
+    header_count: int | None = None
+    cap = 30
+    found_heading = False
+    in_fence_char = ""
+    in_fence_len = 0
+    in_html_comment = False
+    in_table_body = False
+    actual_count = 0
+
+    for ln in lines[start_idx:]:
+        s = ln.strip()
+        if in_fence_char:
+            if re.match(rf"^{re.escape(in_fence_char)}{{{in_fence_len},}}\s*$", s):
+                in_fence_char = ""
+                in_fence_len = 0
+            continue
+        if in_html_comment:
+            if "-->" in s:
+                in_html_comment = False
+            continue
+        fm = FENCE_OPEN_RE.match(s)
+        if fm and not (fm.group(1)[0] == "`" and "`" in s[len(fm.group(1)):]):
+            in_fence_char = fm.group(1)[0]
+            in_fence_len = len(fm.group(1))
+            in_table_body = False
+            continue
+        if s.startswith("<!--"):
+            if "-->" not in s[4:]:
+                in_html_comment = True
+            continue  # Preserve in_table_body across standalone comments inside/around tables
+        if not found_heading and s.startswith("#"):
+            found_heading = True
+            matches = BACKLOG_COUNT_RE.findall(s)
+            if matches:
+                header_count = int(matches[-1][0])
+                cap = int(matches[-1][1])
+            in_table_body = False
+            continue
+        if not s.startswith("|"):
+            in_table_body = False
+            continue
+        if TABLE_SEP_RE.match(s):
+            in_table_body = True
+            continue
+        if in_table_body and any(ch not in "| \t:-" for ch in s):
+            actual_count += 1
+
+    near_threshold = 0 if cap <= 0 else max(1, math.ceil(cap * 0.8))
+    if actual_count >= cap:
+        status = "AT_CAP"
+    elif actual_count >= near_threshold:
+        status = "NEAR_CAP"
+    else:
+        status = "OK"
+
+    return {
+        "file": "kratos/BACKLOG.md",
+        "actual_count": actual_count,
+        "header_count": header_count,
+        "cap": cap,
+        "near_threshold": near_threshold,
+        "status": status,
+        "count_drift": header_count is not None and header_count != actual_count,
+    }
+
+
 def analyze(
     repo: Path,
     days: int,
@@ -246,7 +336,8 @@ def analyze(
     watch_globs: tuple[str, ...],
     ignore_globs: tuple[str, ...],
 ) -> dict:
-    commits = parse_commits(repo, days, since_sha)
+    repo, has_commits = validate_repo_and_sha(repo, since_sha)
+    commits = parse_commits(repo, days, since_sha, has_commits)
     outliers: list[dict] = []
 
     authors = sorted({c["author"] for c in commits})
@@ -343,6 +434,7 @@ def analyze(
 
     rejected = scan_rejected_decisions(repo)
     stale_cards = scan_stale_knowledge(repo)
+    backlog = scan_backlog_status(repo)
 
     return {
         "repo": str(repo.resolve()),
@@ -358,6 +450,7 @@ def analyze(
         "top_hotspots": hotspots[:5],
         "stale_knowledge": stale_cards,
         "rejected_decisions": rejected,
+        "backlog": backlog,
     }
 
 
@@ -409,10 +502,27 @@ def render_text(report: dict, top_n: int = 5) -> str:
             lines.append(f"  - `{r['file']}` | {r['title']}{prem}")
         if len(report["rejected_decisions"]) > 10:
             lines.append(f"  - ... +{len(report['rejected_decisions']) - 10} more (use `--json`)")
+    bl = report.get("backlog")
+    if bl is not None:
+        tags: list[str] = []
+        if bl["status"] == "AT_CAP":
+            tags.append("AT_CAP — notify human before adding; metabolize or raise cap")
+        elif bl["status"] == "NEAR_CAP":
+            tags.append("NEAR_CAP >= 80% — notify human to triage/metabolize or adjust cap")
+        if bl["count_drift"]:
+            tags.append(
+                f"COUNT_DRIFT: header={bl['header_count']} != actual={bl['actual_count']} — sync title count"
+            )
+        suffix = f" **[{' | '.join(tags)}]**" if tags else " (OK)"
+        lines.append(f"- Backlog (`{bl['file']}`): {bl['actual_count']} / {bl['cap']}{suffix}")
     return "\n".join(lines)
 
 
 def main() -> int:
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stderr, "reconfigure"):
+        sys.stderr.reconfigure(encoding="utf-8", errors="replace")
     epilog = (
         "Exit codes:\n"
         "  0  CLEAN (no mechanical churn outlier, or --no-fail set)\n"

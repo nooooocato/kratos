@@ -7,8 +7,8 @@
 - **工具链**：`<PRIMARY_TOOLCHAIN>`。本机路径、硬件与线程配置放 `.gitignore` 的 `AGENTS.local.md`（`.work/` 同入 `.gitignore`），不写入共享文档。
 
 ## 2. 渐进加载入口（规则见 `PROTOCOL.md §1`）
-- **L0**：[PROTOCOL.md](kratos/PROTOCOL.md) → [tracks.md](kratos/tracks.md) + [BACKLOG.md](kratos/BACKLOG.md) + [ACTIVE.md](kratos/decisions/ACTIVE.md) + [knowledge/index.md](kratos/knowledge/index.md)
-- **L1**：[product.md](kratos/product.md)（现状与品味）、[tech-stack.md](kratos/tech-stack.md)（边界）、[product-ambitions.md](kratos/product-ambitions.md)（仅决策参照，不抢跑）
+- **L0**：[PROTOCOL.md](kratos/PROTOCOL.md) → [tracks.md](kratos/tracks.md) + [ACTIVE.md](kratos/decisions/ACTIVE.md) + [knowledge/index.md](kratos/knowledge/index.md)
+- **L1**：[BACKLOG.md](kratos/BACKLOG.md)（待办按需读）、[product.md](kratos/product.md)（现状与品味）、[tech-stack.md](kratos/tech-stack.md)（边界）、[product-ambitions.md](kratos/product-ambitions.md)（仅决策参照，不抢跑）
 - **可选专有 SOP 挂载槽**：纯文档放 `kratos/guides/<topic>.md` 并在此挂「链接 + 触发时机」；带脚本工具闭环放 `.agents/skills/`。
 
 ## 3. 工程底线

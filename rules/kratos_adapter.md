@@ -10,7 +10,7 @@ description: Kratos 主理人态势路由与宿主降级约定。仅在调用任
 | :--- | :--- | :--- |
 | 无 `kratos/PROTOCOL.md` | `kratos-setup` | 老仓先扫冲突 → **HITL #1** 定调落盘 |
 | 1–2 文件局部小修 | **Tiny Bypass** | 直接改码测试提交；连续救火顺手跑 `drift_radar` |
-| 近期缺陷 / 债 / 想法（暂不立项） | 记入 `kratos/BACKLOG.md` | 1 行 1 项、上限 30；满额先代谢，修完/升轨即移出 |
+| 近期缺陷 / 债 / 想法（暂不立项） | 记入 `kratos/BACKLOG.md` | L1 按需读、1 行 1 项带动态计数；`>= 80%` 或满额提醒人类，修完/升轨即删 |
 | 目标模糊 / 诉求互斥 / 上限未知 | `kratos-spike` | 先立 1 问题 + 最小裁判；结论沉淀，代码丢弃 |
 | 明确大任务 / 重构 | `kratos-track` | 先跑 `drift_radar` → Deep 并行 `recon`+`librarian` → **HITL #2** 签放弃清单 |
 | 推进活跃 Track | `kratos-work` | 正交分片可并行；2-Fix 唤 `toolsmith`；中间 Phase 冷验 `e2a-verifier` |
