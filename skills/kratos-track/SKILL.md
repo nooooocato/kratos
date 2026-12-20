@@ -33,4 +33,4 @@ description: >-
 - **`plan.md`（结果里程碑粒度）**：
   - 按可独立回滚的若干 Phase 组织；若总范围跨多个独立子系统或需求过重，默认拆为串行子轨（或设轨中人工复核，防中间 Phase 自动放行把偏差放大到终局）。
   - 每个 Milestone 写清可观测结果、不变量与验证命令（不微操私有函数名）；**仅 `0`-caller 死码可先删，活跃旧路径的退役须与替代接线绑在同一原子 Milestone**；涉及 UI/CLI/API 或有状态交互的 Phase 须明确真实用户操作驱动、隔离测试数据与证据目标（持久化状态须先重载再经程序导出/查询/界面回读断言；无状态 CLI/只读 UI 核验真实输入→输出/渲染产物；缺驱动则按 §3 置为首个前置 Milestone 安装，确需延后须签入「放弃清单」）；每 Phase 末留交接快照与 `[checkpoint]` 槽位。
-- 按需将跨轨前瞻契约入 `ACTIVE.md`，被拍死路线入 `decisions/archive/REJECTED-<slug>.md`；提交 `chore(kratos): init track '<id>'`。Deep 轨或准备换轻量模型 Rush 时，推荐在此清屏开新会话接 `kratos-work`。
+- 按需将跨轨前瞻契约入 `ACTIVE.md`，被拍死路线入 `decisions/archive/REJECTED-<slug>.md`；同步从 `BACKLOG.md` 移出本轨吸收的条目并更新顶部计数；本轨延后的近期非 `[Horizon]` 项可按需补记入 `BACKLOG.md`（守上限 `<= 30`）；提交 `chore(kratos): init track '<id>'`。Deep 轨或准备换轻量模型 Rush 时，推荐在此清屏开新会话接 `kratos-work`。

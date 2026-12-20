@@ -35,7 +35,7 @@ description: >-
 2. **内外资产分流（Touch-on-Use，不做全仓盘点）**：
    - 本项目有效：派 `librarian.md` 按概念合入 `knowledge/`，仅刷新/清理本轨触及的 `[Stale?]` 卡与旧 SOP；专有文档 SOP 入 `kratos/guides/` 并挂 `AGENTS.md`（工具闭环入 `.agents/skills/`）；长期脚本从 `.work/tools/` 转正入 `scripts/`，清空 `.work/`。
    - 跨项目通用：人类同意毕业导出时，剥离私有路径与业务假设，提纯为独立 `<name>/SKILL.md`（可参照 `agentic-core` 与 `skill-taste`）输出至指定目录。
-3. **决策三态代谢**：按 `PROTOCOL.md §4` 守本仓 `ACTIVE.md` 上限（默认 `<= 15`）与 **Code Eats Prose**；反复被踩且可机械检查的规则建议在后续微修/下轨先转成 Linter 或单测再毕业，不在已签字归档提交里夹带新代码。
+3. **账本代谢（ACTIVE 与 BACKLOG）**：按 `PROTOCOL.md §4` 守本仓 `ACTIVE.md` 上限（默认 `<= 15`）与 **Code Eats Prose**；反复被踩且可机械检查的规则建议在后续微修/下轨先转成 Linter 或单测再毕业，不在已签字归档提交里夹带新代码。同步代谢 `BACKLOG.md`（默认 `<= 30`）：删去已由本轨顺带解决或过期的条目，将人类豁免/延后的近期非阻塞项按需记入并更新顶部计数（禁留已完成墓碑行）。
 4. **搬移提交**：将 `kratos/tracks/<id>/` 移入 `kratos/archive/<id>/`，从 `tracks.md` 移除并在 `archive/index.md` 补 1 行（彻底废弃跳过 `product.md` 现状回写、仅补 `REJECTED-`；部分交付接棒标 `Superseded -> <next_id>` 保 `[Live]` 结转门禁、**不标 `REJECTED-`**），提交 `chore(kratos): archive '<id>' and distill context`。
 
 ## 4. 干净逻辑回滚（按需触发）

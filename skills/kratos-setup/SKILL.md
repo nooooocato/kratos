@@ -20,6 +20,6 @@ description: >-
 3. **首批知识卡与专有 SOP（按需）**：不预铺缩进/命名类通用语法手册；仅当需钉死特定语言版本现代特性（约 15–25 行「新特性 vs 禁退化老写法」卡）或存在高壁垒领域/专有工具闭环时，确认是否派 `librarian.md` 建卡入 `knowledge/` 或建 `kratos/guides/<topic>.md` / `.agents/skills/`。
 
 ## 3. 落盘与验收
-- 按 `<plugin_dir>/assets/` 生成接地气的真实文件（`AGENTS.md`→仓根、`ACTIVE.md`→`kratos/decisions/`、`knowledge_index.md`→`kratos/knowledge/index.md`，其余入 `kratos/`，零未填 `<PLACEHOLDER>`）；老仓已有 `AGENTS.md` 时合并保留既有红线，并将 `AGENTS.local.md`、`.work/` 加入 `.gitignore`。
-- **重入保护与干净暂存**：若 `kratos/` 已存在，仅做差异合并——**严禁覆写既有 `tracks.md`、`decisions/`、`knowledge/` 与人类手写的 `product.md` 品味基线**；提交前核查 `git status`，仅显式暂存本次初始化/更新文件，**不混入业务 WIP**。
+- 按 `<plugin_dir>/assets/` 生成接地气的真实文件（`AGENTS.md`→仓根、`ACTIVE.md`→`kratos/decisions/`、`knowledge_index.md`→`kratos/knowledge/index.md`，其余含 `BACKLOG.md` 入 `kratos/`，零未填 `<PLACEHOLDER>`）；老仓已有 `AGENTS.md` 时合并保留既有红线，并将 `AGENTS.local.md`、`.work/` 加入 `.gitignore`。
+- **重入保护与干净暂存**：若 `kratos/` 已存在，仅做差异合并——**严禁覆写既有 `tracks.md`、`BACKLOG.md`、`decisions/`、`knowledge/` 与人类手写的 `product.md` 品味基线**；提交前核查 `git status`，仅显式暂存本次初始化/更新文件，**不混入业务 WIP**。
 - **验收提交**：核验 `AGENTS.md` / `PROTOCOL.md` 引用的活跃（L0/L1）文件存在，实跑最快已配 `L0`（空仓尚无代码则仅验账本入口）及新配 `L2` 工具链可执行性，提交 `chore(kratos): initialize repo micro-kernel`。旧工作流目录（如 `conductor/`）默认保留不破坏。

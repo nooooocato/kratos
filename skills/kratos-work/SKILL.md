@@ -22,6 +22,7 @@ description: >-
 2. **摩擦中断 → Toolsmith**：内部状态靠猜、日志不足或**同一故障连修 2 轮未收敛**时，立刻停堆补丁，派 `toolsmith.md`（无可执行子代理则直接在 `.work/tools/` 自造自测，不改业务码）造最小诊断探针/复现脚本；跨提交回归可用 `git bisect` 二分，结束须恢复正常分支。若实测证伪 `spec.md` 前提或撞上 `PROTOCOL.md §3` 阈值，带证据升级找人类。
 3. **Shape & Fine 减法精修**：绿灯后对照 `product.md` 削防御性废码、拉平嵌套、确认 Zero Bonsai，复跑门禁全绿。
 4. **原子提交**：将代码与 `plan.md`（标 `[x]`）合并为单次提交，验证摘要附 commit 正文或 `git notes`。
+- **轨外发现不扩 scope**：施工中顺手发现但超出本轨边界的近期缺陷或技术债，不顺手修改本轨范围，直接以 1 行记入 `kratos/BACKLOG.md`（取 `next_id` 并更新顶部计数）；若已满额 `30 / 30`，**禁止**在当前 Track 分支夹带无关 Tiny Bypass 代码提交，只可合并明显重复项或记入 Phase 报告请人类裁决腾位/扩容。
 
 ## 3. Phase 完结：冷验交接与终局转 Review
 1. **中间 Phase**：
