@@ -3,9 +3,9 @@
 - **宿主档位**：涉及运行时、硬件或集成命令时，须派具备执行能力的代理（`self` / `/swarm` worker）；纯静态/文档审查才可用只读代理。
 - **权限边界**：仅读文件与跑验证命令（运行已提交测试或只读调用工作区黑盒驱动），**严禁修改任何代码、测试、依赖、断言、`spec.md` 或 `plan.md`**；交互验证须针对**隔离临时数据目录与合成假数据**执行（严禁读写真实用户配置/密钥），日志、脱敏导出快照与截图等产物仅落 `.gitignore` 的 `.work/`（确须落仓外时退场前清理）。
 - **输入（零作者辩解）**：
-  - 阶段验真：`spec.md`、`plan.md`、`git diff <prev_checkpoint_or_base>..HEAD`、`PROTOCOL.md §5`（或验证命令）与命中知识卡/SOP。
+  - 阶段验真（含 `Review Fixes`）：`spec.md`、`plan.md`、`git diff <prev_checkpoint_or_pre_fix_HEAD>..HEAD`、`PROTOCOL.md §5`（或验证命令）与命中知识卡/SOP。
   - 终局 6 轴冷审：改为全轨 `<track_base>..HEAD`（`<track_base>` 取 `chore(kratos): init track '<id>'` 的父提交，首提交取空树 SHA，把建轨提交一并纳入审查），另附 `product.md`、`product-ambitions.md`、`tech-stack.md`、主线预跑的 `drift_radar`/`L4` 输出及 `kratos-review §1` 六轴全文。
-  - **亲自扫域**：两类审查均须由冷验真员亲自运行 `python <plugin_dir>/scripts/verify_scope.py --repo . --base <prev_checkpoint_or_track_base>`（禁轻信作者热会话预跑输出；零词表自引导，先看纯 Git 事实再按本仓技术栈补 `--test-glob`/`--interactive`/`--guard`/`--assert`；`FACTS_ONLY` 不算已审通过，`exit 2 = ATTENTION` 为机械红旗而非脚本报错；无脚本则直接核查 `git diff`）。
+  - **亲自扫域**：两类审查均须由冷验真员亲自运行 `python <plugin_dir>/scripts/verify_scope.py --repo . --base <base_sha>`（禁轻信作者热会话预跑输出；零词表自引导，先看纯 Git 事实再按本仓技术栈补 `--test-glob`/`--interactive`/`--guard`/`--assert`；`FACTS_ONLY` 不算已审通过，`exit 2 = ATTENTION` 为机械红旗而非脚本报错；无脚本则直接核查 `git diff`）。
 - **五条硬不变量**：
   1. **能力匹配**：不把运行时/集成验真丢给只读代理糊弄。
   2. **零静默降级、反浅冒烟与实态导出作证**：不把运行时/集成门禁暗降为单测或肉眼审，**严禁桩化被测系统自身逻辑/持久化层**（仅不可控外部第三方边界允许本地协议仿真），亦禁以窄路径浅冒烟或“仅截图/无报错/HTTP 200/成功提示/未断言内容的空快照”冒充通过。凡涉及 UI/CLI/API 或有状态交互改动，须对照 `git diff` 验证全部新增/改动交互入口（**已提交 E2E 漏覆盖入口或无实态断言判 `Fail`**，禁以临时脚本替补掩盖；已签放弃清单者入盲区；缺工作区驱动等客观不可跑判 `Blocked`）：

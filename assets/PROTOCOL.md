@@ -30,13 +30,13 @@
 - **提交与阶段冷验**：
   - Milestone 代码与 `plan.md` 合一提交（验证摘要附 commit 正文或 `git notes`；并行写手仅交付验绿改动、禁碰 `plan.md` 与 `BACKLOG.md`，由主 Worker 合入提交）。
   - 每 Phase 末由独立干净上下文验真；通过后在 `plan.md` 补简洁交接快照、持久证据锚点（`HEAD` SHA、可重跑命令/退出码与 1 行摘要；`.work/` 产物仅归档前有效）与 `[checkpoint: <7-char-sha>]`（取已验代码 commit）并单独提交 `plan.md`（**不 `--amend` 已验代码 commit**）。
-  - 中间 Phase 自动推进；Final Phase 默认切入冷 6 轴审查并停等人类终局签字（若签了 `L3` 放弃清单或人类要求前置手测，则先经 Phase 冷验交付手测修完，再进终局 6 轴审查）。
-  - **冷验降级口径**：有独立子代理时禁主动降级；确无子代理时终局审优先提示人类另开冷窗，确无法另开方可同会话代跑，且须在报告顶部与 `plan.md` 对应 Phase/终局区均标 `[DEGRADED: same-session review]`。
-- **归档与代谢（未经人类本轮明确放行严禁执行，守 `ACTIVE.md` 与 `BACKLOG.md` 顶部额度）**：
-  - 完结/废弃/替代轨移出 `tracks.md`，移入 `archive/<id>/` 并在 `archive/index.md` 补 1 行（彻底废弃仅补 `REJECTED-`；部分交付新轨接棒标 `Superseded` 结转未结门禁，不标 `REJECTED-`）。
+  - **终局审查与前置手测**：中间 Phase 自动推进；Final Phase 默认切入全轨 `<track_base>..HEAD` 冷 6 轴审查（契约与放弃清单 / Zero Bonsai / 边界与结构 / 正确并发与安全 / 品味 / 外部裁判反作弊）并停等人类签字。若签了 `L3` 放弃清单或人类要求前置手测，先经 Phase 冷验留 `[checkpoint]` 交人类手测（打回修复后须交还人类复测确认，或经其同意合并至终局签字），再进终局 6 轴审查。
+  - **修复重停与降级口径**：终局审查或人类实测触发修复时，须对 `<pre_fix_HEAD>..HEAD` 补跑冷验、刷新摘要与 `[checkpoint]` 后**重新停等**；有独立子代理禁主动降级，确无子代理时终局审优先提示人类另开冷窗，确无法另开方可同会话代跑，且须在报告顶部与 `plan.md` 对应 Phase/终局区均标 `[DEGRADED: same-session review]`。
+- **归档与代谢（须在人类审阅最新终局报告/复验摘要后明确放行，审前/修前预授权不生效，严禁擅自归档或清 `.work/`）**：
+  - 完结/废弃/替代轨移出 `tracks.md`，移入 `archive/<id>/` 并在 `archive/index.md` 补 1 行（归档前补齐 `plan.md` 终局区验证摘要与 `[DEGRADED]` 锚点；彻底废弃跳过 `product.md` 现状覆写、仅补 `REJECTED-`；部分交付新轨接棒标 `Superseded` 保 `[Live]` 结转未结门禁、不标 `REJECTED-`）。
   - 覆写更新 `product.md` 现状快照（**品味基线仅限人类编辑**）与 `tech-stack.md`；沉淀结论/SOP/脚本至 `knowledge/`（支持 `anchors:`，仅 Touch-on-Use 刷新）、`guides/` 与 `scripts/`（跨项目通用资产提示可毕业导出独立 Skill），清空 `.work/`。
-  - `ACTIVE.md` 守 **Code Eats Prose**（默认上限 `<= 15`）：已入 CI 100% 机械拦截且报错自解释的规则，从 `ACTIVE.md` 移出并以 `GRADUATED-<slug>.md` 归档，不再抄回 `AGENTS.md`/`tech-stack.md`；自然过期直接删（Git 留史）；仅实证死胡同存 `REJECTED-<slug>.md`；超上限先同类压缩或拆去 L1 知识卡，确需扩容经人类拍板直调 `ACTIVE.md` 顶部额度。
-  - `BACKLOG.md` 守动态额度（L1 按需读，1 行 1 项，顶部维护 `<N> / <上限>`，默认 `30`）：升入 Track 在建轨提交移出，Tiny Bypass 修完/过期直接删行留 Git 史（不计入 `1–2 文件` 上限，禁留已完成墓碑行），远期降级入 `product-ambitions.md`（`[Horizon]`）；每次增删同步顶部计数，**达到 `>= 80%` 或满额时主动提醒人类清理、代谢或拍板调高顶部额度**（满额新增前须先腾位或扩容）；严禁并行写手直改或混入业务 Milestone 提交。
+  - `ACTIVE.md` 守 **Code Eats Prose**（默认 `<= 15`）：已入 CI 100% 机械拦截且报错自解释的规则，移出并以 `GRADUATED-<slug>.md` 归档，不再抄回 `AGENTS.md`/`tech-stack.md`；自然过期直接删；仅实证死胡同存 `REJECTED-<slug>.md`；超上限先压缩或拆去 L1 知识卡，确需扩容经人类拍板直调顶部额度。
+  - `BACKLOG.md` 守动态额度（L1 按需读，1 行 1 项，顶部 `<N> / <上限>` 默认 `30`）：升轨在建轨提交移出，Tiny Bypass 修完/过期直接删行留 Git 史（不计 `1–2 文件` 上限、禁留墓碑行），远期降级入 `product-ambitions.md`（`[Horizon]`）；增删同步顶部计数，**`>= 80%` 或满额提醒人类清理、代谢或调高额度**（满额新增前须先腾位或扩容）；严禁并行写手直改或混入业务 Milestone 提交。
 
 ## 5. 本项目外部裁判命令（`L0`–`L4`）
 <!-- 由 kratos-setup 填入真实命令；暂缺标 `[TBD: bootstrap]`，确属永远不适用标 `N/A (<reason>)`（L1.5 可选可删，其余勿删行） -->
@@ -49,5 +49,5 @@
 
 **门禁契约**：
 - **禁擅改**：未经人类拍板，禁止删改、弱化或将已配 `§5` 命令降级为 `N/A`/`[TBD: bootstrap]`。
-- **判 `Blocked`**：非纯文档轨（触及源码/脚本/构建或运行配置）的 `L0`/`L1`，或涉交互改动且未签放弃清单的 `L3`，若缺失、为 `<cmd>`/`[TBD: bootstrap]`/裸 `N/A`，或既有 `N/A (<reason>)` 已因演进过期，须判 `Blocked`。
+- **判 `Blocked`**：非纯文档轨（触及源码/脚本/构建或运行配置）的 `L0`/`L1`，或涉交互改动且未签放弃清单的 `L3`，若缺失、为 `<cmd>`/`[TBD: bootstrap]`/裸 `N/A`，或既有 `N/A (<reason>)` 已因演进过期，须判 `Blocked`（阻断阶段推进与放行归档，须先补齐门禁、补签 `L3` 放弃清单或回滚）。
 - **入非阻断盲区**：其余未触发 `Blocked` 的缺口（`L0`–`L4` 不含可选 `L1.5` 中缺失、`<cmd>`、`[TBD: bootstrap]`、裸 `N/A` 或已签放弃清单项）不阻断 `Pass`，但须显式呈报人类，并同步核查既有 `N/A (<reason>)` 是否过期。

@@ -32,5 +32,6 @@ description: >-
 - **`spec.md`（Tier-3 唯一动态阈值源）**：写清目标与基线、必保契约与同期要删的旧路径、**放弃清单与禁抢跑项**、唯一数值预算与外部裁判（`L0`–`L4`，新建裁判待前置 Milestone 落地可跑后再回写 `PROTOCOL.md §5`）+ Kill-Switch、以及少量**非排他起始锚点**（主改入口、命中知识卡与禁改区）。
 - **`plan.md`（结果里程碑粒度）**：
   - 按可独立回滚的若干 Phase 组织；若总范围跨多个独立子系统或需求过重，默认拆为串行子轨（或设轨中人工复核，防中间 Phase 自动放行把偏差放大到终局）。
-  - 每个 Milestone 写清可观测结果、不变量与验证命令（不微操私有函数名）；**仅 `0`-caller 死码可先删，活跃旧路径的退役须与替代接线绑在同一原子 Milestone**；涉及 UI/CLI/API 或有状态交互的 Phase 须按 `PROTOCOL.md §4` 明确操作驱动、隔离测试数据与实态回读/输出证据目标（缺驱动按 §3 置为首个前置 Milestone，确需延后须签入「放弃清单」）；每 Phase 末留交接快照与 `[checkpoint]` 槽位。
-- 按需将跨轨前瞻契约入 `ACTIVE.md`，被拍死路线入 `decisions/archive/REJECTED-<slug>.md`；按 `PROTOCOL.md §4` 从 `BACKLOG.md` 移出本轨吸收项、补记本轨延后的近期非 `[Horizon]` 项并同步顶部计数（若达到 `>= 80%` 或满额顺手提醒人类）；提交 `chore(kratos): init track '<id>'`。Deep 轨或准备换轻量模型 Rush 时，推荐在此清屏开新会话接 `kratos-work`。
+  - 每个 Milestone 写清可观测结果、不变量与验证命令（不微操私有函数名）；**仅 `0`-caller 死码可先删，活跃旧路径的退役须与替代接线绑在同一原子 Milestone**。
+  - 涉交互 Phase 须按 `PROTOCOL.md §4` 明确操作驱动、隔离测试数据与实态回读/输出证据目标（缺驱动按 §3 置为前置 Milestone 或签入「放弃清单」）；每 Phase 末留交接快照与 `[checkpoint]` 槽位。
+- 按需将跨轨前瞻契约入 `ACTIVE.md`，被拍死路线入 `decisions/archive/REJECTED-<slug>.md`；按 `PROTOCOL.md §4` 从 `BACKLOG.md` 移出本轨吸收项并补记延后的近期非 `[Horizon]` 项；提交 `chore(kratos): init track '<id>'`。Deep 轨或准备换轻量模型 Rush 时，推荐在此清屏开新会话接 `kratos-work`。
