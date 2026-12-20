@@ -30,8 +30,9 @@
 - **提交与阶段冷验**：
   - Milestone 代码与 `plan.md` 合一提交（验证摘要附 commit 正文或 `git notes`；并行写手仅交付验绿改动、禁碰 `plan.md` 与 `BACKLOG.md`，由主 Worker 合入提交）。
   - 每 Phase 末由独立干净上下文验真；通过后在 `plan.md` 补简洁交接快照、持久证据锚点（`HEAD` SHA、可重跑命令/退出码与 1 行摘要；`.work/` 产物仅归档前有效）与 `[checkpoint: <7-char-sha>]`（取已验代码 commit）并单独提交 `plan.md`（**不 `--amend` 已验代码 commit**）。
-  - 中间 Phase 自动推进，Final Phase 经冷 6 轴审查后交人类终局签字；**有独立子代理时禁主动降级**，确无独立子代理时终局审优先提示人类另开冷窗，确无法另开方可同会话代跑，且须在报告顶部与 `plan.md` 对应 Phase/终局区均标 `[DEGRADED: same-session review]`。
-- **归档与代谢（守 `ACTIVE.md` 与 `BACKLOG.md` 顶部额度）**：
+  - 中间 Phase 自动推进；Final Phase 默认切入冷 6 轴审查并停等人类终局签字（若签了 `L3` 放弃清单或人类要求前置手测，则先经 Phase 冷验交付手测修完，再进终局 6 轴审查）。
+  - **冷验降级口径**：有独立子代理时禁主动降级；确无子代理时终局审优先提示人类另开冷窗，确无法另开方可同会话代跑，且须在报告顶部与 `plan.md` 对应 Phase/终局区均标 `[DEGRADED: same-session review]`。
+- **归档与代谢（未经人类本轮明确放行严禁执行，守 `ACTIVE.md` 与 `BACKLOG.md` 顶部额度）**：
   - 完结/废弃/替代轨移出 `tracks.md`，移入 `archive/<id>/` 并在 `archive/index.md` 补 1 行（彻底废弃仅补 `REJECTED-`；部分交付新轨接棒标 `Superseded` 结转未结门禁，不标 `REJECTED-`）。
   - 覆写更新 `product.md` 现状快照（**品味基线仅限人类编辑**）与 `tech-stack.md`；沉淀结论/SOP/脚本至 `knowledge/`（支持 `anchors:`，仅 Touch-on-Use 刷新）、`guides/` 与 `scripts/`（跨项目通用资产提示可毕业导出独立 Skill），清空 `.work/`。
   - `ACTIVE.md` 守 **Code Eats Prose**（默认上限 `<= 15`）：已入 CI 100% 机械拦截且报错自解释的规则，从 `ACTIVE.md` 移出并以 `GRADUATED-<slug>.md` 归档，不再抄回 `AGENTS.md`/`tech-stack.md`；自然过期直接删（Git 留史）；仅实证死胡同存 `REJECTED-<slug>.md`；超上限先同类压缩或拆去 L1 知识卡，确需扩容经人类拍板直调 `ACTIVE.md` 顶部额度。
