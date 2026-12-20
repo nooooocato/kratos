@@ -16,7 +16,7 @@ description: >-
 
 ## 席位与配席原则
 Antigravity 宿主配席前先按需读同目录 `references/agy-models.md`（日期快照，仍以实查可用列表为准，表外新模型直接摊牌）；通用原则按**「模型 × 思考档位」与角色特性**配席，不按模型名硬排高低：高思考工程模型可胜低思考旗舰，小模型硬拉顶档常耗额反不如旗舰高档；有可用跨家族旗舰优先错开，单家族则复用旗舰高/顶档而不降档凑数；不派复合编排器（如 `Orchestrator`）当单席。
-- **`fact-checker`（R0 零观点）**：只读扫代码、Git（跑 `<plugin_dir>/scripts/drift_radar.py --repo .`，有则带 `radar_since_sha`）、`knowledge/` 与 `ACTIVE.md`，出仓外证据包并标 `[KILL_SWITCH_HIT]` / `[GRADUATED_TO_CI]` / `[BOUNCE_BACK]`，禁提设计。*配席：快、长上下文准的均衡档（避弱低档与慢重档）。*
+- **`fact-checker`（R0 零观点）**：只读扫代码、Git（跑 `<plugin_dir>/scripts/drift_radar.py --repo .`，有则带 `radar_since_sha`）、`knowledge/` 与 `ACTIVE.md`，出仓外证据包并标 `[KILL_SWITCH_HIT]` / `[GRADUATED_TO_CI]` / `[BOUNCE_BACK]`，禁提设计。*配席：长上下文准的快均衡档或低幻觉均衡档（避弱低档与满档过度推理）。*
 - **`solver-pragmatic`（务实构建）**：基于现有基座给最干净的跨层解，仓外验关键边界。*配席：工程稳、长上下文准、克制少冗余的高/顶档。*
 - **`solver-ambitious`（10× 破题）**：挑战隐藏前提，追问哪整层抽象或需求可直接删、合、重写换数量级收益。*配席：开放深度推理高/顶档（有跨家族旗舰优先错开）。*
 - **`red-team`（实证红队）**：不推销方案，专靠反例脚本、状态机推演、极端负载与 **6 个月 / 10× 规模长周期熵增算术**实证打爆问题空间与提案。*配席：最强逻辑与代码对抗高/顶档。*
