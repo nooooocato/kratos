@@ -3,7 +3,7 @@
 - **宿主档位**：涉及运行时、硬件或集成命令时，须派具备执行能力的代理（`self` / `/swarm` worker）；纯静态/文档审查才可用只读代理。
 - **权限边界**：仅读文件与跑验证命令（运行已提交测试或只读调用工作区黑盒驱动），**严禁修改任何代码、测试、依赖、断言、`spec.md` 或 `plan.md`**；交互验证须针对**隔离临时数据目录与合成假数据**执行（严禁读写真实用户配置/密钥），日志、脱敏导出快照与截图等产物仅落 `.gitignore` 的 `.work/`（确须落仓外时退场前清理）。
 - **输入（零作者辩解）**：
-  - 阶段验真：`spec.md`、`plan.md`、`git diff <prev_checkpoint_or_pre_fix_HEAD>..HEAD`、`PROTOCOL.md §5`（或验证命令）与命中知识卡/SOP（`Review Fixes` 复验另附 `product.md`、`tech-stack.md` 及上轮冷审未结清单/拍板决议，逐项核销无漏修或审前越界改分叉）。
+  - 阶段验真：`spec.md`、`plan.md`、`git diff <prev_checkpoint_or_pre_fix_HEAD>..HEAD`、`PROTOCOL.md §5`（或验证命令）与命中知识卡/SOP（`Review Fixes` 复验另附 `product.md`、`tech-stack.md` 及上轮冷审/试吃未结清单与拍板决议，逐项核销无漏修、试吃 `[真 Bug]` 已补回归断言且无审前越界改分叉/UB）。
   - 终局 6 轴冷审：改为全轨 `<track_base>..HEAD`（`<track_base>` 取 `chore(kratos): init track '<id>'` 的父提交，首提交取空树 SHA，把建轨提交一并纳入审查），另附 `product.md`、`product-ambitions.md`、`tech-stack.md`、主线预跑的 `drift_radar`/`L4` 输出及 `kratos-review §1` 六轴全文。
   - **亲自扫域**：两类审查均须核阅 `git notes` 豁免记录并亲自运行 `python <plugin_dir>/scripts/verify_scope.py --repo . --base <base_sha>`（禁轻信作者热会话预跑输出；零词表自引导，先看纯 Git 事实再按本仓技术栈补 `--test-glob`/`--interactive`/`--guard`/`--assert`；`FACTS_ONLY` 不算已审通过，`exit 2 = ATTENTION` 为机械红旗而非脚本报错；无脚本则直接核查 `git diff`）。
 - **五条硬不变量**：

@@ -20,7 +20,7 @@ description: >-
 
 逐项推进待完成 Milestone（标 `[~]`）：
 1. **TDD 与断言锁**：按 `PROTOCOL.md §4` 跑红绿 TDD、按持久模块边界组织测试并锁定既有断言（获批改断言须在 `plan.md` 留备注）；前置裁判命令或交互驱动落地可跑后立刻回写 `PROTOCOL.md §5`。涉及 UI/CLI/API 或有状态交互时，中途缺驱动补前置 Milestone 或上报（禁静默降级、禁进生产依赖/全局安装/埋生产测试后门），并提交覆盖全部新增/改动交互入口的真实 E2E 用例（标准见 `PROTOCOL.md §4`）。纯数值/性能调优切入 `kratos-hillclimb`。
-2. **摩擦中断 → Toolsmith**：内部状态靠猜、日志不足或**同一故障连修 2 轮未收敛**时，立刻停堆补丁，派 `toolsmith.md`（按 `agy-models.md` 升 Gemini 旗舰高档破局；无可执行子代理则直接在 `.work/tools/` 自造自测，不改业务码）造最小诊断探针/复现脚本；跨提交回归可用 `git bisect` 二分，结束须恢复正常分支。若实测证伪 `spec.md` 前提或撞上 `PROTOCOL.md §3` 阈值，带证据升级找人类。
+2. **造工具与摩擦破局 → Toolsmith**：缺可复用操控/观测工具（前置驱动、状态快照导出 CLI、边界/异步模拟器），或内部状态靠猜、复现繁琐、**同一故障连修 2 轮未收敛**时，别硬猜补丁，派 `toolsmith.md`（按 `agy-models.md` 配 Gemini 高档；无可执行子代理则自造自测，不改业务码）造工具或探针；跨提交回归可用 `git bisect` 二分，结束须恢复正常分支。若实测证伪 `spec.md` 前提或撞上 `PROTOCOL.md §3` 阈值，带证据升级找人类。
 3. **Shape & Fine 减法精修**：绿灯后对照 `product.md` 削防御性废码、拉平嵌套、确认 Zero Bonsai，复跑门禁全绿。
 4. **原子提交**：将代码与 `plan.md`（标 `[x]`）合并为单次提交，验证摘要附 commit 正文或 `git notes`。
 - **轨外发现不扩 scope**：施工中顺手发现但超出本轨边界的近期缺陷或债，**严禁混入业务 Milestone 提交**（防冲突与 `git revert` 蒸发）；先记在 Phase 交接/报告，由主 Worker 按 `PROTOCOL.md §4` 单独 `chore(kratos)` 提交或归档时落盘 `BACKLOG.md`（满额禁在当前 Track 分支夹带无关 Tiny Bypass 代码）。

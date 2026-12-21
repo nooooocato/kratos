@@ -8,7 +8,7 @@
 
 ## 2. 渐进加载入口（规则见 `PROTOCOL.md §1`）
 - **L0**：[PROTOCOL.md](kratos/PROTOCOL.md) → [tracks.md](kratos/tracks.md) + [ACTIVE.md](kratos/decisions/ACTIVE.md) + [knowledge/index.md](kratos/knowledge/index.md)
-- **L1**：[BACKLOG.md](kratos/BACKLOG.md)（待办按需读）、[product.md](kratos/product.md)（现状与品味）、[tech-stack.md](kratos/tech-stack.md)（边界）、[product-ambitions.md](kratos/product-ambitions.md)（仅决策参照，不抢跑）
+- **L1**：[BACKLOG.md](kratos/BACKLOG.md)（待办按需读）、[product.md](kratos/product.md)（现状与品味）、[tech-stack.md](kratos/tech-stack.md)（边界与状态）、[product-ambitions.md](kratos/product-ambitions.md)（仅决策参照，不抢跑）；交互项目按需另查 `kratos/journeys.md`（业务旅程与体验裁决）
 - **可选专有 SOP 挂载槽**：纯文档放 `kratos/guides/<topic>.md` 并在此挂「链接 + 触发时机」；带脚本工具闭环放 `.agents/skills/`。
 
 ## 3. 工程底线

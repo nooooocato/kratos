@@ -4,7 +4,7 @@
 
 ## 1. 渐进加载漏斗（L0 -> L1 -> L2）
 - **L0（每次必扫）**：本文件 + `tracks.md` + `decisions/ACTIVE.md`（扫标签/标题）+ `knowledge/index.md`（扫标签/标题）。
-- **L1（按需点开）**：活跃 `tracks/<id>/{spec,plan}.md`、`BACKLOG.md`（登记待办、开轨或归档时按需读）、命中知识卡与决策、`product.md`、`tech-stack.md` 及 `AGENTS.md` 挂接的专有 SOP（`kratos/guides/` 或 `.agents/skills/`）。`product-ambitions.md` 仅用于决策防焊死，**禁止当期抢跑**。
+- **L1（按需点开）**：活跃 `tracks/<id>/{spec,plan}.md`、`BACKLOG.md`（登记待办、开轨或归档时按需读）、命中知识卡与决策、`product.md`、`tech-stack.md`、可选 `journeys.md`（交互旅程，按需读）及 `AGENTS.md` 挂接的专有 SOP（`kratos/guides/` 或 `.agents/skills/`）。`product-ambitions.md` 仅用于决策防焊死，**禁止当期抢跑**。
 - **L2（日常不读）**：`archive/`（含 `archive/index.md`）与 `decisions/archive/`，仅排查旧否决回摆或考古时翻阅。
 
 ## 2. 四档任务分流
@@ -25,16 +25,16 @@
 - **TDD 与断言锁**：逻辑与契约走红绿 TDD，按持久模块/领域边界组织测试（禁按临时 Milestone/Track 编号堆大杂烩），测外部行为少打 Mock；**测试跑出预期红灯落盘后即锁定，未经人类允许严禁删改弱化断言**。
 - **交互 E2E 与验证驱动（涉及 UI/CLI/API 或有状态交互）**：
   - 驱动只装工作区隔离 dev 依赖 / `.venv` / 非发布脚本（严禁混入生产依赖、全局安装或埋生产测试后门）；前置驱动/裁判落地可跑后立刻回写 §5。
-  - 用隔离临时数据与合成假数据提交覆盖全部新增/改动交互入口的真实 E2E：持久化状态须**先重载/重启再经程序导出/查询/界面回读断言**，无状态 CLI/只读 UI 核验真实输入→输出/渲染产物；严禁桩化被测系统自身逻辑，或以仅截图/无报错/HTTP 200 冒充；证据落 `.gitignore` 的 `.work/` 前须脱敏。
+  - 用隔离临时数据与合成假数据提交覆盖全部新增/改动交互入口的真实 E2E：持久化状态须**先重载/重启再经程序导出/查询/界面回读断言**（多入口/异步变更须验跨视图一致与命中真实链路），无状态 CLI/只读 UI 核验真实输入→输出/渲染产物；严禁桩化被测系统自身逻辑，或以仅截图/无报错/HTTP 200 冒充；证据落 `.gitignore` 的 `.work/` 前须脱敏。
 - **绿灯精修（Shape & Fine）**：测试全绿后对照 `product.md` 削废码、清旧路径（Zero Bonsai），复跑门禁。
 - **提交与阶段冷验**：
   - Milestone 代码与 `plan.md` 合一提交（验证摘要附 commit 正文或 `git notes`；并行写手仅交付验绿改动、禁碰 `plan.md` 与 `BACKLOG.md`，由主 Worker 合入提交）。
   - 每 Phase 末由独立干净上下文验真；通过后在 `plan.md` 补简洁交接快照、持久证据锚点（`HEAD` SHA、可重跑命令/退出码与 1 行摘要；`.work/` 产物仅归档前有效）与 `[checkpoint: <7-char-sha>]`（取已验代码 commit）并单独提交 `plan.md`（**不 `--amend` 已验代码 commit**）。
-  - **终局审查与前置手测**：中间 Phase 自动推进；Final Phase 默认切入全轨 `<track_base>..HEAD` 冷 6 轴审查（契约与放弃清单 / Zero Bonsai / 边界与结构 / 正确并发与安全 / 品味 / 外部裁判反作弊）并停等人类签字。若签了 `L3` 放弃清单或人类要求前置手测，先经 Phase 冷验留 `[checkpoint]` 交人类手测（打回修复后须交还人类复测确认，或经其同意合并至终局签字），再进终局 6 轴审查。
+  - **终局审查、黑盒试吃与前置手测**：中间 Phase 自动推进；Final Phase 门禁全绿后切入全轨 `<track_base>..HEAD` 冷 6 轴审查（契约与放弃清单 / Zero Bonsai / 边界与结构 / 正确并发与安全 / 品味 / 外部裁判反作弊），涉用户可见交互时按需加跑零源码黑盒试吃（缺工具可先造隔离操控脚本，报告落宿主会话临时目录或 `.work/playtest/`），合流停等人类签字。若签了 `L3` 放弃清单或人类要求前置手测，先经 Phase 冷验留 `[checkpoint]` 交人类手测（打回修复后须交还人类复测确认，或经其同意合并至终局签字），再进终局审查。
   - **收尾、修复重停与降级口径**：进终局停等前可先对本轨零分叉确定性手尾独立提交收净（禁擅改契约/品味/分叉或轨外代码，轨外入 `BACKLOG` 候选）并在顶置摘要明账列 SHA；凡收尾或审后修复，均须对照未结项补跑 `<pre_fix_HEAD>..HEAD` 独立冷验、刷新摘要与 `[checkpoint]` 后**停等签字**。有独立子代理禁主动降级，确无子代理时终局审优先提示人类另开冷窗，确无法另开方可同会话代跑，且须在报告顶部与 `plan.md` 对应 Phase/终局区均标 `[DEGRADED: same-session review]`。
 - **归档与代谢（须在人类审阅最新终局报告/复验摘要后明确放行，审前/修前预授权不生效，严禁擅自归档或清 `.work/`）**：
   - 完结/废弃/替代轨移出 `tracks.md`，移入 `archive/<id>/` 并在 `archive/index.md` 补 1 行（归档前补齐 `plan.md` 终局区验证摘要与 `[DEGRADED]` 锚点；彻底废弃跳过 `product.md` 现状覆写、仅补 `REJECTED-`；部分交付新轨接棒标 `Superseded` 保 `[Live]` 结转未结门禁、不标 `REJECTED-`）。
-  - 覆写更新 `product.md` 现状快照（**品味基线仅限人类编辑**）与 `tech-stack.md`；沉淀结论/SOP/脚本至 `knowledge/`（支持 `anchors:`，仅 Touch-on-Use 刷新）、`guides/` 与 `scripts/`（跨项目通用资产提示可毕业导出独立 Skill），清空 `.work/`。
+  - 覆写更新 `product.md` 现状快照（**品味基线仅限人类编辑**）、`tech-stack.md` 与（若有）`journeys.md`；沉淀结论/SOP/脚本至 `knowledge/`（支持 `anchors:`，仅 Touch-on-Use 刷新）、`guides/` 与 `scripts/`（跨项目通用资产提示可毕业导出独立 Skill），清空 `.work/`。
   - `ACTIVE.md` 守 **Code Eats Prose**（默认 `<= 15`）：已入 CI 100% 机械拦截且报错自解释的规则，移出并以 `GRADUATED-<slug>.md` 归档，不再抄回 `AGENTS.md`/`tech-stack.md`；自然过期直接删；仅实证死胡同存 `REJECTED-<slug>.md`；超上限先压缩或拆去 L1 知识卡，确需扩容经人类拍板直调顶部额度。
   - `BACKLOG.md` 守动态额度（L1 按需读，1 行 1 项，顶部 `<N> / <上限>` 默认 `30`）：升轨在建轨提交移出，Tiny Bypass 修完/过期直接删行留 Git 史（不计 `1–2 文件` 上限、禁留墓碑行），远期降级入 `product-ambitions.md`（`[Horizon]`）；增删同步顶部计数，**`>= 80%` 或满额提醒人类清理、代谢或调高额度**（满额新增前须先腾位或扩容）；严禁并行写手直改或混入业务 Milestone 提交。
 

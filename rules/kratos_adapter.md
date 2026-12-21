@@ -13,14 +13,14 @@ description: Kratos 主理人态势路由与宿主降级约定。仅在调用任
 | 近期缺陷 / 债 / 想法（暂不立项） | 记入 `kratos/BACKLOG.md` | L1 按需读、1 行 1 项带动态计数；`>= 80%` 或满额提醒人类，修完/升轨即删 |
 | 目标模糊 / 诉求互斥 / 上限未知 | `kratos-spike` | 先立 1 问题 + 最小裁判；结论沉淀，代码丢弃 |
 | 明确大任务 / 重构 | `kratos-track` | 先跑 `drift_radar` → Deep 并行 `recon`+`librarian` → **HITL #2** 签放弃清单 |
-| 推进活跃 Track | `kratos-work` | 正交分片可并行；2-Fix 唤 `toolsmith`；中间 Phase 冷验 `e2a-verifier` |
+| 推进活跃 Track | `kratos-work` | 正交分片可并行；缺操控/观测工具或 2-Fix 唤 `toolsmith`；中间 Phase 冷验 `e2a-verifier` |
 | 纯数值 / 性能 / 包体调优 | `kratos-hillclimb` | 冻结裁判 + 噪底基线 + 单变量 Keep/Revert |
-| Final Phase 完工 / 审查 / 归档 / 回滚 | `kratos-review` | 全轨冷 6 轴审查 → **HITL #4** 硬停等签字（可多轮修复/按需回滚）→ 放行归档 |
+| Final Phase 完工 / 审查 / 归档 / 回滚 | `kratos-review` | 全轨冷 6 轴审查 + 涉交互按需黑盒试吃（缺工具先唤 `toolsmith`）→ **HITL #4** 硬停等签字 → 放行归档 |
 | 重大分叉或长周期稳态审计 *(仅用户点名)* | `kratos-council` | 开席先确认议题与模型×档位，仓库只读盲评 + 放弃清单，定案当场落盘/回流 Track |
 
 ## 2. 运行约定（账本与沟通规则以仓内 `kratos/PROTOCOL.md` 为唯一事实源）
 - **只读探索零请示**：直接扫代码与账本，只在 4 个 HITL 卡点（#1 初始化 / #2 开轨放弃清单 / #3 绕圈或证伪急刹 / #4 终局验收）或不可逆操作时打断人类。
-- **路径与宿主降级**：`<plugin_dir>` 由当前 `SKILL.md` 向上两级定位（特种兵卡均在 `<plugin_dir>/references/specialists/`）；有独立子代理时禁主动降级，确无子代理或 `/swarm` 时主理人可代跑特种兵但守其隔离边界，同会话验真按 `PROTOCOL.md §4` 标注 `[DEGRADED: same-session review]`。
+- **路径与宿主降级**：`<plugin_dir>` 由当前 `SKILL.md` 向上两级定位（特种兵卡均在 `<plugin_dir>/references/specialists/`）；有独立子代理时禁主动降级，确无子代理或 `/swarm` 时主理人可代跑特种兵但守其隔离边界（`playtester` 涉截图禁热会话代跑，无可执行多模态子代理直接 `SKIPPED` 上报），同会话验真按 `PROTOCOL.md §4` 标注 `[DEGRADED: same-session review]`。
 - **按角分档（效率×质量）**：派发特种兵或 `/swarm` 前查 `<plugin_dir>/references/agy-models.md`（**禁注入子代理**），破除盲目 `inherit`——日常特种兵静默在 **Gemini 系列**内按角选档（**裁判档位严禁低于写手**，未经人类点名禁动 Claude）；启用 `/swarm` 须已开启或经人类同意，并在派工前（可并入 HITL #2）亮明 `分片/裁判 → 模型×档位` 过目拍板。
 - **跨 OS 卫生**：POSIX 用 `./` 与 `VAR=val <cmd>`；Windows PowerShell 用 `.\` 与 `$env:VAR="val"; <cmd>`；本机参数放 `.gitignore` 的 `AGENTS.local.md`。
 - **全局插件隔离**：业务项目会话未经人类明示要求，**严禁修改 `<plugin_dir>` 全局插件**；项目专有门禁、日志格式与报告文件名只写进本仓 `kratos/PROTOCOL.md` 或 `kratos/guides/`。
