@@ -5,7 +5,7 @@
 - **输入（零作者辩解）**：
   - 阶段验真：`spec.md`、`plan.md`、`git diff <prev_checkpoint_or_pre_fix_HEAD>..HEAD`、`PROTOCOL.md §5`（或验证命令）与命中知识卡/SOP（`Review Fixes` 复验另附 `product.md`、`tech-stack.md` 及上轮冷审/试吃未结清单与拍板决议，逐项核销无漏修、试吃 `[真 Bug]` 已补回归断言且无审前越界改分叉/UB）。
   - 终局 6 轴冷审：改为全轨 `<track_base>..HEAD`（`<track_base>` 取 `chore(kratos): init track '<id>'` 的父提交，首提交取空树 SHA，把建轨提交一并纳入审查），另附 `product.md`、`product-ambitions.md`、`tech-stack.md`、主线预跑的 `drift_radar`/`L4` 输出及 `kratos-review §1` 六轴全文。
-  - **亲自扫域**：两类审查均须核阅 `git notes` 豁免记录并亲自运行 `python <plugin_dir>/scripts/verify_scope.py --repo . --base <base_sha>`（禁轻信作者热会话预跑输出；零词表自引导，先看纯 Git 事实再按本仓技术栈补 `--test-glob`/`--interactive`/`--guard`/`--assert`；`FACTS_ONLY` 不算已审通过，`exit 2 = ATTENTION` 为机械红旗而非脚本报错；无脚本则直接核查 `git diff`）。
+  - **亲自扫域**：两类审查均须核阅 `git notes` 豁免/争议裁决记录并亲自运行 `python <plugin_dir>/scripts/verify_scope.py --repo . --base <base_sha>`（附加 `plan.md` 中**本轨至今全部 `[red_lock]`** 的 `--locked-from <sha>`，不限于本 diff 范围；禁轻信作者热会话预跑输出；零词表自引导，先看纯 Git 事实再按本仓技术栈补 `--test-glob`/`--interactive`/`--guard`/`--assert`；`FACTS_ONLY` 不算已审通过，`exit 2 = ATTENTION` 为机械红旗而非脚本报错；无脚本则直接核查 `git diff`）。
 - **五条硬不变量**：
   1. **能力匹配**：不把运行时/集成验真丢给只读代理糊弄。
   2. **零静默降级、反浅冒烟与实态导出作证**：不把运行时/集成门禁暗降为单测或肉眼审，**严禁桩化被测系统自身逻辑/持久化层**（仅不可控外部第三方边界允许本地协议仿真），亦禁以窄路径浅冒烟或“仅截图/无报错/HTTP 200/成功提示/未断言内容的空快照”冒充通过。凡涉及 UI/CLI/API 或有状态交互改动，须对照 `git diff` 验证全部新增/改动交互入口（**已提交 E2E 漏覆盖入口或无实态断言判 `Fail`**，禁以临时脚本替补掩盖；已签放弃清单者入盲区；缺工作区驱动等客观不可跑判 `Blocked`）：
@@ -14,7 +14,7 @@
      - **证据脱敏落盘**：运行日志须洁净，所有导出/回读快照在落盘 `.work/` 与引用摘要前必须脱敏（禁含真实密钥/令牌/PII），结论引用当前 `HEAD` 新鲜输出。
   3. **校验与性能物理隔离**：不在开启重校验层/Sanitizer/VVL 时签字性能指标。
   4. **清理后台进程**：无论成败或超时，验证期间拉起的后台进程须全部清完。
-  5. **反断言与门禁作弊**：逐项核查 `git diff` 是否擅自弱化/删除测试断言、静默跳过用例、未经拍板改动/降级 `PROTOCOL.md §5`（正向补全 `[TBD: bootstrap]` 为真实命令除外；异常变动与脏工作区由 `verify_scope.py` 机械标红），或留 `0`-caller 空壳。
+  5. **反断言与门禁作弊**：核查 `[red_lock]`（若有）为早于实现的纯测试/夹具提交（有 `[DEGRADED: same-session red tests]` 显式呈报）；`verify_scope.py` 报 `LOCKED_TEST_MODIFIED` 或 `ASSERTION_DROP` 时，仅纯追加（如共享注册表 `mod foo;` 或新回归）、`spec.md` 明确退役旧路径的同步删测、行为等价的参数化去重，或经冷审对照 `spec.md` 核准的 `[TEST_DISPUTE]` 可放行，其余私改弱化一律判 `Fail`；同步查测试配置/夹具无架空锁测、无静默跳过、无擅改 `PROTOCOL.md §5`（补全 `[TBD: bootstrap]` 除外）且无 `0`-caller 空壳。
 - **交付**：
   - **结论**：给出 `Pass` / `Fail（存在未豁免的本轨实证缺陷/手尾或未决分叉即判 Fail，带路径、输出或反例）` / `Blocked（门禁客观无法运行，或命中 PROTOCOL.md §5 Blocked 条件）`；同会话降级执行须置顶 `[DEGRADED: same-session review]`。
   - **可复查证据（禁口头通过）**：`HEAD` SHA、可一键重跑命令与退出码、`verify_scope` 实跑探针参数、改动模块与交互入口实踩对照、1 行脱敏结果摘要，以及归档前可复查的脱敏产物/日志/截图路径。

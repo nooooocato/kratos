@@ -19,7 +19,9 @@ description: >-
 - **干净上下文透传**：子代理/`/swarm` 写手默认看不到本 Skill，派发 brief 须显式令其先读仓内 `AGENTS.md` 与 `kratos/PROTOCOL.md §4`（TDD/断言锁/精修），并写清目标 spec 锚点、文件所有权、验收命令与提交归属。
 
 逐项推进待完成 Milestone（标 `[~]`）：
-1. **TDD 与断言锁**：按 `PROTOCOL.md §4` 跑红绿 TDD、按持久模块边界组织测试并锁定既有断言（获批改断言须在 `plan.md` 留备注）；前置裁判命令或交互驱动落地可跑后立刻回写 `PROTOCOL.md §5`。涉及 UI/CLI/API 或有状态交互时，中途缺驱动补前置 Milestone 或上报（禁静默降级、禁进生产依赖/全局安装/埋生产测试后门），并提交覆盖全部新增/改动交互入口的真实 E2E 用例（标准见 `PROTOCOL.md §4`）。纯数值/性能调优切入 `kratos-hillclimb`。
+1. **TDD 与断言锁**：按 `PROTOCOL.md §4` 跑红绿 TDD 并锁定既有断言；前置裁判命令或交互驱动落地可跑后立刻回写 `PROTOCOL.md §5`。
+   - **独立红绿双步（高风险/契约/安全/状态机/交互 Milestone）**：静态类型新模块若缺公开边界先单独提交极薄骨架，再派 `red-tester.md` 跑出真红灯、主线单提 `<red_sha>` 并记 `[red_lock: <7-char-sha>]`；实现写手对锁测只读（禁私改，争议走 `[TEST_DISPUTE]`，减法/重构口径见 `PROTOCOL.md §4`）。
+   - **交互与调优**：涉及 UI/CLI/API 或有状态交互时，中途缺驱动补前置 Milestone 或上报（禁静默降级、禁进生产依赖/全局安装/埋生产测试后门），并提交覆盖全部新增/改动交互入口的真实 E2E 用例（标准见 `PROTOCOL.md §4`）。纯数值/性能调优切入 `kratos-hillclimb`。
 2. **造工具与摩擦破局 → Toolsmith**：缺可复用操控/观测工具（前置驱动、状态快照导出 CLI、边界/异步模拟器），或内部状态靠猜、复现繁琐、**同一故障连修 2 轮未收敛**时，别硬猜补丁，派 `toolsmith.md`（按 `agy-models.md` 配 Gemini 高档；无可执行子代理则自造自测，不改业务码）造工具或探针；跨提交回归可用 `git bisect` 二分，结束须恢复正常分支。若实测证伪 `spec.md` 前提或撞上 `PROTOCOL.md §3` 阈值，带证据升级找人类。
 3. **Shape & Fine 减法精修**：绿灯后对照 `product.md` 削防御性废码、拉平嵌套、确认 Zero Bonsai，复跑门禁全绿。
 4. **原子提交**：将代码与 `plan.md`（标 `[x]`）合并为单次提交，验证摘要附 commit 正文或 `git notes`。
@@ -27,7 +29,7 @@ description: >-
 
 ## 3. Phase 完结：冷验交接与终局转 Review
 1. **中间 Phase**：
-   - 派独立干净上下文按 `<plugin_dir>/references/specialists/e2a-verifier.md` 验真（按 `agy-models.md` 选 Gemini 档位且**严禁低于写手档位**；宿主降级口径见 `PROTOCOL.md §4`；遇 `Fail` 修缺陷最多 2 轮，仍不过或判 `Blocked` 均带证据上报人类校准）；若需大幅返工则追加子 Phase 或封轨另起。
+   - 派独立干净上下文按 `<plugin_dir>/references/specialists/e2a-verifier.md` 验真（按 `agy-models.md` 选 Gemini 档位且**严禁低于写手档位**；将 `plan.md` 中**本轨至今全部 `[red_lock]`** 一并交其跑 `verify_scope.py --locked-from <sha>`；宿主降级口径见 `PROTOCOL.md §4`；遇 `Fail` 修缺陷最多 2 轮，仍不过或判 `Blocked` 均带证据上报人类校准）；若需大幅返工则追加子 Phase 或封轨另起。
    - 通过后取**最后一次已验代码 commit** 的 7 位 SHA，在 `plan.md` 该 Phase 末补简洁交接快照（改动面 / 接口变化 / 下阶段暗坑）、持久证据锚点（命令/退出码与 1 行摘要）与 `[checkpoint: <sha>]`，单独提交 `plan.md`（**严禁 `--amend` 已验代码 commit**）。默认直接推进下一 Phase，上下文偏重时再提示清屏开新窗。
 2. **Final Phase**：
    - 默认直接切入 `kratos-review` 完成全轨冷 6 轴审查并停等人类签字（**严禁自动归档**）。

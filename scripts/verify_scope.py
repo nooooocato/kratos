@@ -9,6 +9,7 @@ prefix `re:` for regex):
   - `--interactive <pat>`    Extract added/changed UI/CLI interaction points (repeatable)
   - `--guard <pat>`          Flag forbidden added tokens such as skips/stubs (exit 2)
   - `--assert <pat>`         Check net assertion drops in `--test-glob` files, incl. deleted tests (exit 2)
+  - `--locked-from <sha>`    Audit exact blob identity of files locked in a red-test commit (exit 2 on any edit)
   - `--ignore-glob <glob>`   Exclude generated/lock/trivial paths from scope lists (repeatable)
 
 Exit codes:
@@ -29,6 +30,7 @@ import subprocess
 import sys
 from typing import NamedTuple
 
+from locked_tests import audit_locked_commits
 from protocol_gates import (
     PROTOCOL_REL,
     diff_protocol_gates,
@@ -285,6 +287,13 @@ def resolve_refs(repo: Path, base: str, head: str, worktree: bool) -> tuple[Path
                     "Next: pass a valid commit SHA (e.g. --base HEAD~1 or track base SHA)."
                 )
             base_sha = b.stdout.strip()
+            if base_sha != head_sha:
+                rev_chk = run_git(repo_root, ["merge-base", "--is-ancestor", head_sha, base_sha])
+                if rev_chk.returncode == 0:
+                    raise RuntimeError(
+                        f"--base '{base}' ({base_sha[:12]}) is a descendant of --head ({head_sha[:12]}). "
+                        "Next: swap --base and --head so --base precedes --head."
+                    )
     else:
         parent = run_git(repo_root, ["rev-parse", "--verify", f"{head_sha}~1^{{commit}}"])
         base_sha = parent.stdout.strip() if parent.returncode == 0 else EMPTY_TREE_SHA
@@ -360,6 +369,7 @@ def analyze(
     interactive_matchers: list[Matcher],
     guard_matchers: list[Matcher],
     assert_matchers: list[Matcher],
+    locked_from_refs: list[str],
     max_lines: int,
     no_hints: bool,
     no_fail: bool,
@@ -681,6 +691,15 @@ def analyze(
     head_gates = parse_protocol_gates(head_proto) if head_proto is not None else None
     red_flags.extend(diff_protocol_gates(base_gates, head_gates))
 
+    locked_short, locked_checks, locked_flags, total_locked_files = audit_locked_commits(
+        repo=repo,
+        locked_refs=locked_from_refs,
+        head_sha=head_sha,
+        worktree=worktree,
+        run_git=run_git,
+    )
+    red_flags.extend(locked_flags)
+
     has_scanned = bool(status_by_file)
     active_audit_probes = (bool(guard_matchers) and has_scanned) or (
         bool(assert_matchers) and bool(test_files)
@@ -703,6 +722,7 @@ def analyze(
             "interactive": [m.raw for m in interactive_matchers],
             "guard": [m.raw for m in guard_matchers],
             "assert": [m.raw for m in assert_matchers],
+            "locked_from": locked_short,
             "max_lines": max_lines,
             "no_fail": no_fail,
             "worktree": worktree,
@@ -715,6 +735,7 @@ def analyze(
             "deleted": len(deleted_files),
             "ignored": ignored_count,
             "interactive_hits": len(interactive_hits),
+            "locked_files": total_locked_files,
             "red_flags": len(red_flags),
         },
         "files": all_files,
@@ -722,6 +743,7 @@ def analyze(
         "non_test_files": non_test_files,
         "deleted_files": deleted_files,
         "interactive_hits": interactive_hits,
+        "locked_checks": locked_checks,
         "red_flags": red_flags,
         "oversized_files": oversized_files,
         "protocol_gates": head_gates,
@@ -749,6 +771,7 @@ def render_text(report: dict, top_n: int = 15) -> str:
             f"interactive={_fmt_probe_list(p['interactive'])} | "
             f"guard={_fmt_probe_list(p['guard'])} | "
             f"assert={_fmt_probe_list(p['assert'])} | "
+            f"locked_from={_fmt_probe_list(p.get('locked_from', []))} | "
             f"ignore={_fmt_probe_list(p['ignore_glob'])} | "
             f"no_fail={str(p['no_fail']).lower()}"
         ),
@@ -811,6 +834,16 @@ def render_text(report: dict, top_n: int = 15) -> str:
         for o in report["oversized_files"][:top_n]:
             lines.append(f"  - `{o['file']}` ({o['lines']}L)")
 
+    if report.get("locked_checks"):
+        commits_str = ", ".join(lc["commit"] for lc in report["locked_checks"])
+        mod_n = sum(len(lc.get("modified", [])) for lc in report["locked_checks"])
+        state_str = "intact" if mod_n == 0 and not any(
+            rf["type"].startswith("LOCKED_") for rf in report["red_flags"]
+        ) else "ATTENTION"
+        lines.append(
+            f"- Locked tests audited: {c.get('locked_files', 0)} file(s) from {commits_str} ({state_str})"
+        )
+
     if report.get("protocol_gates") is not None:
         lines.append(format_protocol_gates_line(report["protocol_gates"]))
 
@@ -866,6 +899,13 @@ def main() -> int:
         default=[],
         help="Assertion pattern counted in --test-glob files (skips comment lines); net drop triggers exit 2",
     )
+    ap.add_argument(
+        "--locked-from",
+        dest="locked_from",
+        action="append",
+        default=[],
+        help="Red-test lock commit SHA/ref (repeatable); any byte edit/deletion to its locked files triggers exit 2",
+    )
     ap.add_argument("--max-lines", type=int, default=800, help="Oversized file threshold (0 disables; default: 800)")
     ap.add_argument("--top", type=int, default=15, help="Max items per section in text mode (default: 15)")
     ap.add_argument("--no-hints", action="store_true", help="Suppress guidance hints when probes are omitted")
@@ -894,6 +934,7 @@ def main() -> int:
             interactive_matchers=interactive_m,
             guard_matchers=guard_m,
             assert_matchers=assert_m,
+            locked_from_refs=args.locked_from,
             max_lines=args.max_lines,
             no_hints=args.no_hints,
             no_fail=args.no_fail,

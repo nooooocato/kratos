@@ -13,7 +13,7 @@ description: Kratos 主理人态势路由与宿主降级约定。仅在调用任
 | 近期缺陷 / 债 / 想法（暂不立项） | 记入 `kratos/BACKLOG.md` | L1 按需读、1 行 1 项带动态计数；`>= 80%` 或满额提醒人类，修完/升轨即删 |
 | 目标模糊 / 诉求互斥 / 上限未知 | `kratos-spike` | 先立 1 问题 + 最小裁判；结论沉淀，代码丢弃 |
 | 明确大任务 / 重构 | `kratos-track` | 先跑 `drift_radar` → Deep 并行 `recon`+`librarian` → **HITL #2** 签放弃清单 |
-| 推进活跃 Track | `kratos-work` | 正交分片可并行；缺操控/观测工具或 2-Fix 唤 `toolsmith`；中间 Phase 冷验 `e2a-verifier` |
+| 推进活跃 Track | `kratos-work` | 核心契约/安全/交互先派 `red-tester` 锁红灯；正交分片可并行；缺工具或 2-Fix 唤 `toolsmith`；中间 Phase 冷验 `e2a-verifier` |
 | 纯数值 / 性能 / 包体调优 | `kratos-hillclimb` | 冻结裁判 + 噪底基线 + 单变量 Keep/Revert |
 | Final Phase 完工 / 审查 / 归档 / 回滚 | `kratos-review` | 全轨冷 6 轴审查 + 涉交互按需黑盒试吃（缺工具先唤 `toolsmith`）→ **HITL #4** 硬停等签字 → 放行归档 |
 | 重大分叉或长周期稳态审计 *(仅用户点名)* | `kratos-council` | 开席先确认议题与模型×档位，仓库只读盲评 + 放弃清单，定案当场落盘/回流 Track |

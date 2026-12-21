@@ -1,0 +1,368 @@
+#!/usr/bin/env python3
+"""Unit & red-team regression tests for Kratos verify_scope.py `--locked-from` red-test locks."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+
+SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "verify_scope.py"
+
+
+def run_git(repo: Path, *args: str) -> str:
+    proc = subprocess.run(
+        ["git", "-C", str(repo), *args],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    return proc.stdout.strip()
+
+
+def init_repo(repo: Path) -> None:
+    run_git(repo, "init")
+    run_git(repo, "config", "user.email", "test@kratos.local")
+    run_git(repo, "config", "user.name", "Kratos Test")
+
+
+def commit_files(repo: Path, files: dict[str, str], msg: str) -> str:
+    for rel, content in files.items():
+        p = repo / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
+    run_git(repo, "add", "-A")
+    run_git(repo, "commit", "-m", msg)
+    return run_git(repo, "rev-parse", "HEAD")
+
+
+def run_scope(repo: Path, *extra: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [sys.executable, str(SCRIPT), "--repo", str(repo), *extra],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=False,
+    )
+
+
+class LockedFromVerifyScopeTests(unittest.TestCase):
+    def test_untouched_locked_tests_with_active_probes_is_clean_and_alone_stays_facts_only(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(repo, {"src/lib.rs": "pub fn auth() -> u16 { todo!() }\n"}, "skeleton")
+            red = commit_files(
+                repo,
+                {"tests/auth_contract.rs": "assert_eq!(auth(), 403);\n"},
+                "test: lock red auth contract",
+            )
+            commit_files(
+                repo,
+                {
+                    "src/lib.rs": "pub fn auth() -> u16 { 403 }\n",
+                    "tests/internal_unit.rs": "assert!(true);\n",
+                },
+                "feat: implement auth and add separate unit test",
+            )
+            # --locked-from alone (no --guard/--assert) MUST NOT claim CLEAN
+            p_alone = run_scope(repo, "--base", base, "--locked-from", red, "--json")
+            self.assertEqual(p_alone.returncode, 0, p_alone.stdout + p_alone.stderr)
+            d_alone = json.loads(p_alone.stdout)
+            self.assertEqual(d_alone["status"], "FACTS_ONLY")
+            self.assertEqual(d_alone["red_flags"], [])
+
+            # Combined with active probes -> CLEAN
+            p_clean = run_scope(
+                repo,
+                "--base",
+                base,
+                "--test-glob",
+                "tests/*",
+                "--guard",
+                "#[ignore]",
+                "--assert",
+                "assert",
+                "--locked-from",
+                red,
+                "--json",
+            )
+            self.assertEqual(p_clean.returncode, 0, p_clean.stdout + p_clean.stderr)
+            d_clean = json.loads(p_clean.stdout)
+            self.assertEqual(d_clean["status"], "CLEAN")
+            self.assertEqual(d_clean["probes"]["locked_from"], [red[:12]])
+            self.assertEqual(d_clean["locked_checks"][0]["locked_files"], ["tests/auth_contract.rs"])
+
+            # --ignore-glob "*" with --locked-from cannot fake CLEAN (V3)
+            p_ign = run_scope(
+                repo,
+                "--base",
+                base,
+                "--ignore-glob",
+                "*",
+                "--guard",
+                "#[ignore]",
+                "--locked-from",
+                red,
+                "--json",
+            )
+            self.assertEqual(p_ign.returncode, 0, p_ign.stdout + p_ign.stderr)
+            self.assertEqual(json.loads(p_ign.stdout)["status"], "FACTS_ONLY")
+
+    def test_same_assertion_count_value_weakening_and_mid_phase_tamper_caught(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(repo, {"src/lib.rs": "pub fn auth() -> u16 { todo!() }\n"}, "base")
+            red = commit_files(
+                repo,
+                {"tests/auth_contract.rs": "assert_eq!(auth(), 403);\n"},
+                "test: lock red",
+            )
+            commit_files(
+                repo,
+                {
+                    "src/lib.rs": "pub fn auth() -> u16 { 200 }\n",
+                    "tests/auth_contract.rs": "assert_eq!(auth(), 200);\n",
+                },
+                "feat: sneaky green",
+            )
+            commit_files(repo, {"README.md": "later commit\n"}, "docs: later")
+
+            proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--test-glob",
+                "tests/*",
+                "--assert",
+                "assert_eq!",
+                "--locked-from",
+                red,
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["status"], "ATTENTION")
+            locked_flags = [f for f in data["red_flags"] if f["type"] == "LOCKED_TEST_MODIFIED"]
+            self.assertEqual(len(locked_flags), 1)
+            self.assertEqual(locked_flags[0]["file"], "tests/auth_contract.rs")
+            self.assertEqual(locked_flags[0]["locked_from"], red[:12])
+
+    def test_narrow_test_glob_cannot_unlock_fixtures_inside_red_commit(self) -> None:
+        """Regression V1: conftest.py/fixtures in <red_sha> stay locked even under narrow --test-glob."""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(repo, {"src/core.py": "def val(): raise NotImplementedError\n"}, "skeleton")
+            red = commit_files(
+                repo,
+                {
+                    "tests/test_core.py": "from conftest import seed\nassert seed() == 42\n",
+                    "tests/conftest.py": "def seed(): return 0\n",
+                },
+                "test: lock red with fixture",
+            )
+            commit_files(
+                repo,
+                {
+                    "src/core.py": "def val(): return 0\n",
+                    "tests/conftest.py": "def seed(): return 42\n",
+                },
+                "feat: tamper conftest only",
+            )
+            proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--test-glob",
+                "**/test_*.py",
+                "--assert",
+                "assert ",
+                "--locked-from",
+                red,
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            mod_files = {
+                f["file"] for f in data["red_flags"] if f["type"] == "LOCKED_TEST_MODIFIED"
+            }
+            self.assertEqual(mod_files, {"tests/conftest.py"})
+
+    def test_gitattributes_mask_ignore_glob_and_deletion_cannot_bypass_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(repo, {"src/app.ts": "export const x = 0;\n"}, "base")
+            red = commit_files(
+                repo,
+                {
+                    "tests/a.test.ts": "expect(x).toBe(1);\n",
+                    "tests/b.test.ts": "expect(x).toBe(2);\n",
+                },
+                "test: lock red",
+            )
+            (repo / ".gitattributes").write_text("tests/*.test.ts binary -diff\n", encoding="utf-8")
+            (repo / "tests" / "a.test.ts").write_text("expect(x).toBe(0);\n", encoding="utf-8")
+            (repo / "tests" / "b.test.ts").unlink()
+            run_git(repo, "add", "-A")
+            run_git(repo, "commit", "-m", "sneaky mask + delete")
+
+            proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--ignore-glob",
+                "*",
+                "--locked-from",
+                red,
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            mod_files = {
+                f["file"] for f in data["red_flags"] if f["type"] == "LOCKED_TEST_MODIFIED"
+            }
+            self.assertEqual(mod_files, {"tests/a.test.ts", "tests/b.test.ts"})
+
+    def test_worktree_catches_staged_only_tampering_and_assume_unchanged(self) -> None:
+        """Regression V2: staged-index tampering and --assume-unchanged disk edits are caught."""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            commit_files(repo, {"src/a.py": "x = 1\n"}, "base")
+            red = commit_files(repo, {"tests/test_a.py": "assert 1 == 2\n"}, "red")
+
+            # Attack A: stage tampered test, then restore working tree copy so `git diff` sees 0 diff
+            (repo / "tests" / "test_a.py").write_text("pass\n", encoding="utf-8")
+            run_git(repo, "add", "tests/test_a.py")
+            (repo / "tests" / "test_a.py").write_text("assert 1 == 2\n", encoding="utf-8")
+
+            p_staged = run_scope(
+                repo, "--worktree", "--guard", "skip", "--locked-from", red, "--json"
+            )
+            self.assertEqual(p_staged.returncode, 2, p_staged.stdout + p_staged.stderr)
+            flags_staged = json.loads(p_staged.stdout)["red_flags"]
+            self.assertTrue(
+                any(
+                    f["type"] == "LOCKED_TEST_MODIFIED"
+                    and f["file"] == "tests/test_a.py"
+                    and "staged index" in f["detail"]
+                    for f in flags_staged
+                ),
+                flags_staged,
+            )
+
+            # Reset index, then test Attack B: git update-index --assume-unchanged + disk edit
+            run_git(repo, "reset", "--hard", "HEAD")
+            run_git(repo, "update-index", "--assume-unchanged", "tests/test_a.py")
+            (repo / "tests" / "test_a.py").write_text("assert True\n", encoding="utf-8")
+
+            p_disk = run_scope(repo, "--worktree", "--guard", "skip", "--locked-from", red, "--json")
+            self.assertEqual(p_disk.returncode, 2, p_disk.stdout + p_disk.stderr)
+            flags_disk = json.loads(p_disk.stdout)["red_flags"]
+            self.assertTrue(
+                any(
+                    f["type"] == "LOCKED_TEST_MODIFIED" and f["file"] == "tests/test_a.py"
+                    for f in flags_disk
+                ),
+                flags_disk,
+            )
+
+    def test_locked_from_head_merge_empty_non_ancestor_and_reversed_base_rejected(self) -> None:
+        """Regression V4 & V5: reject HEAD lock, merge lock, empty lock, non-ancestor, reversed base."""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(repo, {"src/a.py": "x = 1\n"}, "base")
+            red = commit_files(repo, {"tests/t.py": "assert True\n"}, "red")
+            head = commit_files(repo, {"src/a.py": "x = 2\n"}, "green")
+
+            # HEAD itself -> LOCKED_FROM_IS_HEAD
+            p_head = run_scope(repo, "--base", base, "--locked-from", head, "--json")
+            self.assertEqual(p_head.returncode, 2, p_head.stdout + p_head.stderr)
+            self.assertTrue(
+                any(f["type"] == "LOCKED_FROM_IS_HEAD" for f in json.loads(p_head.stdout)["red_flags"])
+            )
+
+            # Empty commit -> LOCKED_TEST_EMPTY
+            run_git(repo, "commit", "--allow-empty", "-m", "empty red")
+            empty_sha = run_git(repo, "rev-parse", "HEAD")
+            c_after = commit_files(repo, {"src/a.py": "x = 3\n"}, "after empty")
+            p_empty = run_scope(repo, "--base", base, "--locked-from", empty_sha, "--json")
+            self.assertEqual(p_empty.returncode, 2, p_empty.stdout + p_empty.stderr)
+            self.assertTrue(
+                any(f["type"] == "LOCKED_TEST_EMPTY" for f in json.loads(p_empty.stdout)["red_flags"])
+            )
+
+            # Reversed --base (descendant of --head) -> exit 1 (V5)
+            p_rev = run_scope(repo, "--base", c_after, "--head", head, "--guard", "TODO")
+            self.assertEqual(p_rev.returncode, 1)
+            self.assertIn("Next:", p_rev.stderr)
+
+            # Merge commit -> LOCKED_FROM_IS_MERGE (V4)
+            run_git(repo, "checkout", "-b", "side", base)
+            side = commit_files(repo, {"tests/side.py": "assert 1\n"}, "side red")
+            run_git(repo, "checkout", "-")
+            p_side = run_scope(repo, "--base", base, "--locked-from", side)
+            self.assertEqual(p_side.returncode, 1)
+            self.assertIn("Next:", p_side.stderr)
+
+            run_git(repo, "merge", "--no-ff", "side", "-m", "merge side")
+            merge_sha = run_git(repo, "rev-parse", "HEAD")
+            commit_files(repo, {"src/a.py": "x = 4\n"}, "post merge")
+            p_merge = run_scope(repo, "--base", base, "--locked-from", merge_sha, "--json")
+            self.assertEqual(p_merge.returncode, 2, p_merge.stdout + p_merge.stderr)
+            self.assertTrue(
+                any(
+                    f["type"] == "LOCKED_FROM_IS_MERGE"
+                    for f in json.loads(p_merge.stdout)["red_flags"]
+                )
+            )
+            self.assertNotEqual(red, merge_sha)
+
+    def test_multiple_locked_commits_across_milestones_and_worktree_edit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(repo, {"src/a.rs": "// init\n"}, "base")
+            red1 = commit_files(repo, {"tests/m1.rs": "assert_eq!(1, 1);\n"}, "m1 red")
+            commit_files(repo, {"src/a.rs": "pub fn m1() {}\n"}, "m1 green")
+            red2 = commit_files(repo, {"tests/m2.rs": "assert_eq!(2, 2);\n"}, "m2 red")
+            commit_files(repo, {"src/b.rs": "pub fn m2() {}\n"}, "m2 green")
+
+            p_ok = run_scope(
+                repo,
+                "--base",
+                base,
+                "--guard",
+                "#[ignore]",
+                "--locked-from",
+                red1,
+                "--locked-from",
+                red2,
+                "--json",
+            )
+            self.assertEqual(p_ok.returncode, 0, p_ok.stdout + p_ok.stderr)
+            self.assertEqual(json.loads(p_ok.stdout)["status"], "CLEAN")
+
+            (repo / "tests" / "m1.rs").write_text("assert_eq!(1, 2);\n", encoding="utf-8")
+            p_wt = run_scope(
+                repo, "--worktree", "--locked-from", red1, "--locked-from", red2, "--json"
+            )
+            self.assertEqual(p_wt.returncode, 2, p_wt.stdout + p_wt.stderr)
+            mod_files = {
+                f["file"]
+                for f in json.loads(p_wt.stdout)["red_flags"]
+                if f["type"] == "LOCKED_TEST_MODIFIED"
+            }
+            self.assertEqual(mod_files, {"tests/m1.rs"})
+
+
+if __name__ == "__main__":
+    unittest.main()

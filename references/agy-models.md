@@ -19,15 +19,16 @@
 
 ## 2. 日常研发：特种兵与 `/swarm` 分档策略（破除盲目 `inherit`）
 
-- **默认边界**：日常自治派发特种兵（`recon` / `librarian` / `toolsmith` / `e2a-verifier` / `playtester`）**静默在 Gemini 系列内按角色选档，未经用户点名绝不调用独立额度的 Claude**；启用 `/swarm` 须当前已处于 `/swarm` 或经用户同意，并在派工前（可并入 HITL #2）亮出 `分片/裁判 → 模型×档位` 配表过目拍板。*(注：若宿主 `invoke_subagent` 限制未点名时仅能传别名，按下方括号内 `flash` / `pro` 回退，严禁在轻模型主会话下对重审/攻坚盲用 `inherit`，亦禁在重模型主会话下对快扫盲用 `inherit`。)*
+- **默认边界**：日常自治派发特种兵（`recon` / `librarian` / `red-tester` / `toolsmith` / `e2a-verifier` / `playtester`）**静默在 Gemini 系列内按角色选档，未经用户点名绝不调用独立额度的 Claude**；启用 `/swarm` 须当前已处于 `/swarm` 或经用户同意，并在派工前（可并入 HITL #2）亮出 `分片/裁判 → 模型×档位` 配表过目拍板。*(注：若宿主 `invoke_subagent` 限制未点名时仅能传别名，按下方括号内 `flash` / `pro` 回退，严禁在轻模型主会话下对重审/攻坚盲用 `inherit`，亦禁在重模型主会话下对快扫盲用 `inherit`。)*
   1. **`recon`（前置只读刮研）**：`Gemini Helium (High)`（别名回退 `flash`）——极快、长上下文准、少复读。
   2. **`librarian`（知识卡蒸馏）**：`Gemini Carbon (Medium)`（4.2% 最低幻觉首选）或求快选 `Gemini Neon (Medium/High)`（别名回退 `pro`）——**禁派 `Helium (XHigh)` 或 `Claude` 凭记忆写外部事实**。
-  3. **`/swarm` 并行写手（`workspace: "share"`）**：常规正交分片用 `Gemini Helium (High)`；跨文件复杂重构分片用 `Gemini Helium (XHigh)`；核心硬骨头/并发状态机分片用 `Gemini Neon (High/XHigh)`。*(仅注意同机并发重构建/重测试时错峰或限并发防本地 CPU/IO 互卡。)*
-  4. **`toolsmith`（开发/试吃工具匠与 2-Fix 探针）**：`Gemini Neon (High/XHigh)`（别名回退 `pro`）——造操控/观测脚手架与连卡 2 轮破局。
-  5. **`e2a-verifier`（分级冷验，硬铁律：裁判档位严禁低于写手档位）**：
+  3. **`red-tester`（独立红灯契约测试员）**：`Gemini Neon (High)`（高危安全/并发对抗可升 `XHigh`，别名回退 `pro`；严禁低于实现写手档位）——低幻觉、边界对抗严密；禁派轻模型降维写契约测试。
+  4. **`/swarm` 并行写手（`workspace: "share"`）**：常规正交分片用 `Gemini Helium (High)`；跨文件复杂重构分片用 `Gemini Helium (XHigh)`；核心硬骨头/并发状态机分片用 `Gemini Neon (High/XHigh)`。*(仅注意同机并发重构建/重测试时错峰或限并发防本地 CPU/IO 互卡。)*
+  5. **`toolsmith`（开发/试吃工具匠与 2-Fix 探针）**：`Gemini Neon (High/XHigh)`（别名回退 `pro`）——造操控/观测脚手架与连卡 2 轮破局。
+  6. **`e2a-verifier`（分级冷验，硬铁律：裁判档位严禁低于写手档位）**：
      - **中间 Phase 常规冷验**（有 `L0`–`L3` 门禁兜底）：`Gemini Helium (XHigh)` 或 `Gemini Neon (High)`（写手若已是 `Neon`，裁判须配 `Neon High/XHigh` 或同级旗舰 `Carbon High`；别名回退 `pro`）。
      - **Final Phase 全轨 6 轴终局冷审**：**`Gemini Neon (High/XHigh)`** 或高危安全/并发向同级旗舰 **`Gemini Carbon (High)`**（别名回退 `pro`）。
-  6. **`playtester`（零源码黑盒多模态试吃员）**：**`Gemini Neon (High)`**（重度复杂 UI 交互可升 `XHigh`，别名回退 `pro`）——多模态识图准、极低编造率；禁派 `Helium Low/Med` 防看图脑补。
+  7. **`playtester`（零源码黑盒多模态试吃员）**：**`Gemini Neon (High)`**（重度复杂 UI 交互可升 `XHigh`，别名回退 `pro`）——多模态识图准、极低编造率；禁派 `Helium Low/Med` 防看图脑补。
 
 ## 3. `kratos-council` 开席配席速查（开席前须亮表获用户确认）
 
