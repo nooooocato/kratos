@@ -31,18 +31,17 @@
      - **Final Phase 全轨 6 轴终局冷审**：**`Gemini Neon (High/XHigh)`** 或高危安全/并发向同级旗舰 **`Gemini Carbon (High)`**（别名回退 `pro`）。
   8. **`playtester`（零源码黑盒多模态试吃员）**：**`Gemini Neon (High)`**（重度复杂 UI 交互可升 `XHigh`，别名回退 `pro`）——多模态识图准、极低编造率；禁派 `Helium Low/Med` 防看图脑补。
 
-## 3. `kratos-council` 开席配席速查（开席前须亮表获用户确认）
+## 3. `kratos-council` 开席配席速查（开席前须亮表获用户确认；`invoke_subagent` 静态枚举受限时括号内 `flash`/`pro` 回退并明示）
 
-- **情景 A｜Claude 额度可用且用户接受跨家族**
+- **情景 A｜`/swarm` 可用且用户明确确认启用 Claude 独立额度**
   - `fact-checker`：求快选 `Gemini Helium (High)`；求零脑补严苛基线选 `Gemini Carbon (Medium)`（勿选 `High`）；折中选 `Gemini Neon (Medium/High)`
   - `solver-pragmatic`：`Gemini Helium (XHigh)`（或清晰边界/前端向选 `Claude Sonnet 5.5 (High)`）
   - `solver-ambitious`：`Claude Opus 5.5 (High)`
   - `red-team`：`Gemini Neon (XHigh)`（安全/协议向可换 `Gemini Carbon (High)`）
-  - `q-blind`：`Gemini Neon (High/XHigh)` 或 `Claude Opus 5.5 (High)`
-- **情景 B｜仅用 Gemini 系列（Claude 缺额或保留 Claude 额度）**
-  - `fact-checker`：求快选 `Gemini Helium (High)`；求严苛低幻觉选 `Gemini Carbon (Medium)`；折中选 `Gemini Neon (Medium/High)`
-  - `solver-pragmatic`：`Gemini Helium (XHigh)`
-  - `solver-ambitious`：`Gemini Neon (High/XHigh)`（想错开模型可换 `Gemini Carbon (High)`）
-  - `red-team`：`Gemini Neon (XHigh)`（或 `Gemini Carbon (High)`）
-  - `q-blind`：`Gemini Neon (High/XHigh)`
+- **情景 B｜仅用 Gemini 系列（默认直开安全默认；未点名 Claude、缺额或退回 `invoke_subagent` 时一律选此）**
+  - `fact-checker`：求快选 `Gemini Helium (High)`（`flash`）；求严苛低幻觉选 `Gemini Carbon (Medium)`；折中选 `Gemini Neon (Medium/High)`（`pro`）
+  - `solver-pragmatic`：`Gemini Helium (XHigh)`（`pro`）
+  - `solver-ambitious`：`Gemini Neon (High/XHigh)`（`pro`，想错开模型可换 `Gemini Carbon (High)`）
+  - `red-team`：`Gemini Neon (XHigh)`（`pro`，或 `Gemini Carbon (High)`）
+- **追问防火墙（通用，禁进 `/swarm` 看板，强制一次性隔离 `invoke_subagent`）**：`q-<topic>` / `q-blind` 一律配 `Gemini Neon (High/XHigh)`（受限时回退 `pro` 并明示；确需跨家族独立盲算则提示用户另开冷窗）。
   - *(单方案多角度红队审计：R0 按快/严选 `Helium (High)` 或 `Carbon (Medium)`，2–3 席 `red-team` 混配 `Neon (XHigh)` + `Carbon (High)` + 用户同意时的 `Opus 5.5 (High)`。)*
