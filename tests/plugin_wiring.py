@@ -1,0 +1,508 @@
+#!/usr/bin/env python3
+"""Zero-mirror static wiring & protocol-tag analyzer for the Kratos plugin.
+
+Design invariants:
+- Pure `analyze_plugin(repo_root)` works on both the real plugin and temp-dir fixtures.
+- Zero hand-maintained file-path mirror tables: tag locations and wiring graphs are
+  computed dynamically from actual docs and Python script ASTs.
+- Reachability BFS from entry roots (`rules/`, `skills/`) blocks mutual orphan rings
+  and orphan contagion across references, assets, and scripts.
+- Path-aware & ASCII-boundary matching prevents `.work/recon.md` or HTML comments from
+  faking live wiring.
+"""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import dataclass, field
+from pathlib import Path
+import re
+
+DOC_DIRS: tuple[str, ...] = ("rules", "skills", "references", "assets")
+
+# Thin canonical tag vocabulary (ZERO hardcoded file lists!).
+# Cross-file tags MUST appear in >= 2 distinct reachable files (catching dangling single-side wiring).
+CROSS_FILE_TAGS: frozenset[str] = frozenset(
+    {
+        "[red_lock]",
+        "[checkpoint]",
+        "[TEST_DISPUTE]",
+        "[CONTRACT_MUTATION]",
+        "[DEGRADED: same-session red tests]",
+        "[DEGRADED: same-session review]",
+        "[DEGRADED]",
+        "[partial-pass: unresolved]",
+        "[Live]",
+        "[Horizon]",
+        "[Verified]",
+        "[Stale?]",
+        "[TBD: bootstrap]",
+        "[真 Bug]",
+        "[未定义 UB]",
+        "[体验摩擦]",
+    }
+)
+
+# Local tags are scoped to a single doc/protocol card (must still appear in >= 1 file).
+LOCAL_TAGS: frozenset[str] = frozenset(
+    {
+        "[DEGRADED: same-session council]",
+        "[External]",
+        "[R1_DONE]",
+        "[KILL_SWITCH_HIT]",
+        "[GRADUATED_TO_CI]",
+        "[BOUNCE_BACK]",
+    }
+)
+
+# Intentional bidirectional skill-to-skill workflow loops (checked strictly: no stale entries).
+ALLOWED_SKILL_CYCLES: frozenset[frozenset[str]] = frozenset(
+    {
+        frozenset({"kratos-work", "kratos-review"}),
+        frozenset({"kratos-track", "kratos-spike"}),
+    }
+)
+
+# Non-protocol bracket syntax tokens legitimately appearing in Markdown templates/docs.
+NON_TAG_TOKENS: frozenset[str] = frozenset(
+    {
+        "[ ]",
+        "[x]",
+        "[~]",
+        "[:line]",
+        "[a, b]",
+        "[DEC-YYYYMMDD-XX]",
+        "[path/or/module]",
+    }
+)
+
+# Target-repo deployment path aliases for asset templates whose source filename differs.
+ASSET_DEPLOY_ALIASES: dict[str, tuple[str, ...]] = {
+    "knowledge_index.md": ("knowledge_index.md", "knowledge/index.md"),
+}
+
+_INLINE_OR_COMMENT_RE = re.compile(r"(`+)[^\n`]*?\1|<!--.*?-->", re.DOTALL)
+_PARAM_TAG_RE = re.compile(r"^\[(red_lock|checkpoint): (?:<[^>]+>|[0-9a-f]{7,40})\]$")
+
+
+@dataclass(frozen=True)
+class AuditFinding:
+    code: str
+    path: str
+    detail: str
+
+
+@dataclass
+class AuditReport:
+    skills: list[str] = field(default_factory=list)
+    skill_edges: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+    cycles: list[frozenset[str]] = field(default_factory=list)
+    tag_locations: dict[str, list[str]] = field(default_factory=dict)
+    cross_file_tags: frozenset[str] = field(default_factory=lambda: CROSS_FILE_TAGS)
+    findings: list[AuditFinding] = field(default_factory=list)
+
+
+def strip_frontmatter(text: str) -> str:
+    return re.sub(r"^---\r?\n.*?\r?\n---\r?\n", "", text, count=1, flags=re.DOTALL)
+
+
+def strip_fenced_code(text: str) -> tuple[str, bool]:
+    """Remove CommonMark fenced code blocks (``` or ~~~); report if an unclosed fence hits EOF."""
+    out: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    for line in text.splitlines(keepends=True):
+        stripped = line.lstrip(" \t")
+        if fence_char is None:
+            # CommonMark: backtick fence info strings may NOT contain backticks (prevents ```code``` false fence).
+            m = re.match(r"^(`{3,})(?!.*`)|^(~{3,})", stripped)
+            if m:
+                token = m.group(1) or m.group(2)
+                fence_char = token[0]
+                fence_len = len(token)
+                continue
+            out.append(line)
+        else:
+            if re.match(rf"^{re.escape(fence_char)}{{{fence_len},}}[ \t]*\r?\n?$", stripped):
+                fence_char = None
+                fence_len = 0
+    return "".join(out), fence_char is not None
+
+
+def strip_html_comments(text: str) -> str:
+    """Strip bare HTML comments while preserving inline code spans like `` `<!-- ... -->` ``."""
+    return _INLINE_OR_COMMENT_RE.sub(lambda m: m.group(0) if m.group(1) else "", text)
+
+
+def preprocess_doc(text: str) -> tuple[str, bool]:
+    """Strip frontmatter, fenced code blocks, and bare HTML comments."""
+    no_fm = strip_frontmatter(text)
+    no_fences, unclosed = strip_fenced_code(no_fm)
+    return strip_html_comments(no_fences), unclosed
+
+
+def strip_markdown_links(text: str) -> str:
+    """Remove standard Markdown links `[label](url)` where bare URL destinations have no spaces."""
+    return re.sub(r"\[[^\]\n]+\]\([^\s)\n]+\)", "", text)
+
+
+def normalize_tag(raw: str) -> str | None:
+    cleaned = raw.replace(r"\]", "]")
+    if cleaned in NON_TAG_TOKENS:
+        return None
+    if re.match(r"^\[\s*-[a-zA-Z]\s+", cleaned):
+        return None  # POSIX shell test bracket like `[ -e "$p" ]`
+    m = _PARAM_TAG_RE.match(cleaned)
+    if m:
+        return f"[{m.group(1)}]"
+    return cleaned
+
+
+def extract_outer_brackets(text: str) -> list[str]:
+    """Extract outermost balanced `[...]` spans per line (catching nested `[OUTER [x]]` drifts)."""
+    spans: list[str] = []
+    for line in text.splitlines():
+        depth = 0
+        start = -1
+        for i, ch in enumerate(line):
+            if ch == "[":
+                if depth == 0:
+                    if i > 0 and line[i - 1] == "#":
+                        continue  # Rust attribute `#[...]`
+                    start = i
+                depth += 1
+            elif ch == "]" and depth > 0:
+                if i > 0 and line[i - 1] == "\\":
+                    continue  # regex-escaped `\]`
+                depth -= 1
+                if depth == 0 and start >= 0:
+                    spans.append(line[start : i + 1])
+                    start = -1
+    return spans
+
+
+def extract_tags(cleaned_doc: str) -> set[str]:
+    """Extract both backticked and bare protocol [TAG]s from preprocessed doc text."""
+    stripped = strip_markdown_links(cleaned_doc)
+    tags: set[str] = set()
+    for raw in extract_outer_brackets(stripped):
+        norm = normalize_tag(raw)
+        if norm is not None:
+            tags.add(norm)
+    return tags
+
+
+def extract_skill_mentions(cleaned_doc: str) -> set[str]:
+    """Extract `kratos-*` skill names (supporting `/kratos-*`, CJK adjacency, and typo catching)."""
+    # Exclude filesystem scratch paths like `/tmp/kratos-council-<id>` or `%TEMP%\kratos-tmp-1`,
+    # while allowing standalone slash commands like `/kratos-work` and CJK-adjacent `转交kratos-foo`.
+    pattern = r"(?<![A-Za-z0-9_.\-]/)(?<![A-Za-z0-9_\-\\])kratos-[A-Za-z0-9_]+(?:-[A-Za-z0-9_]+)*(?![A-Za-z0-9_\-])(?!-<)"
+    return set(re.findall(pattern, cleaned_doc))
+
+
+def doc_references_plugin_file(cleaned_doc: str, rel_posix: str) -> bool:
+    """Return True if `cleaned_doc` references plugin file `rel_posix` (not `.work/<name>`)."""
+    name = Path(rel_posix).name
+    parts = Path(rel_posix).parts
+    suffixes = ["/".join(parts[i:]) for i in range(len(parts) - 1)]
+    for suffix in suffixes:
+        if re.search(rf"(?<![A-Za-z0-9_\-]){re.escape(suffix)}(?![A-Za-z0-9_\-])", cleaned_doc):
+            return True
+    # Bare filename mention NOT preceded by `/` or `\` or ASCII identifier chars
+    return bool(re.search(rf"(?<![/\\A-Za-z0-9_\-]){re.escape(name)}(?![A-Za-z0-9_\-])", cleaned_doc))
+
+
+def doc_references_asset(cleaned_doc: str, asset_rel: str) -> bool:
+    """Return True if `cleaned_doc` references asset template `asset_rel` (ignoring `.work/`)."""
+    name = Path(asset_rel).name
+    aliases = ASSET_DEPLOY_ALIASES.get(name, (name,))
+    for alias in aliases:
+        if re.search(
+            rf"(?<![A-Za-z0-9_.\-])(?<!\.work/){re.escape(alias)}(?![A-Za-z0-9_\-])",
+            cleaned_doc,
+        ):
+            return True
+    return False
+
+
+def parse_script_ast(script_path: Path) -> tuple[set[str], list[str]]:
+    """Return `(imported_module_stems, string_literals)` from a Python script via AST."""
+    tree = ast.parse(script_path.read_text(encoding="utf-8"), filename=str(script_path))
+    imports: set[str] = set()
+    literals: list[str] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                imports.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                imports.add(node.module.split(".")[0])
+            else:
+                for alias in node.names:
+                    imports.add(alias.name.split(".")[0])
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str):
+            literals.append(node.value)
+    return imports, literals
+
+
+def find_skill_cycles(edges: dict[str, list[str]]) -> list[frozenset[str]]:
+    cycles: set[frozenset[str]] = set()
+    nodes = sorted(edges)
+
+    def dfs(start: str, cur: str, path: list[str]) -> None:
+        for nxt in edges.get(cur, ()):
+            if nxt == start and len(path) >= 2:
+                cycles.add(frozenset(path))
+            elif nxt > start and nxt not in path:
+                dfs(start, nxt, [*path, nxt])
+
+    for node in nodes:
+        dfs(node, node, [node])
+    return sorted(cycles, key=lambda c: (len(c), sorted(c)))
+
+
+def _rel(path: Path, root: Path) -> str:
+    return path.relative_to(root).as_posix()
+
+
+def analyze_plugin(
+    repo_root: Path,
+    *,
+    cross_file_tags: frozenset[str] = CROSS_FILE_TAGS,
+    local_tags: frozenset[str] = LOCAL_TAGS,
+    allowed_cycles: frozenset[frozenset[str]] = ALLOWED_SKILL_CYCLES,
+) -> AuditReport:
+    report = AuditReport(cross_file_tags=cross_file_tags)
+    root_resolved = repo_root.resolve()
+    skills_dir = repo_root / "skills"
+    refs_dir = repo_root / "references"
+    scripts_dir = repo_root / "scripts"
+    assets_dir = repo_root / "assets"
+
+    skills = sorted(p.parent.name for p in skills_dir.glob("*/SKILL.md")) if skills_dir.exists() else []
+    skill_set = set(skills)
+    ref_files = sorted(_rel(p, repo_root) for p in refs_dir.rglob("*.md")) if refs_dir.exists() else []
+    script_files = (
+        sorted(
+            _rel(p, repo_root)
+            for p in scripts_dir.rglob("*.py")
+            if "__pycache__" not in p.parts
+        )
+        if scripts_dir.exists()
+        else []
+    )
+    asset_files = sorted(_rel(p, repo_root) for p in assets_dir.rglob("*.md")) if assets_dir.exists() else []
+
+    cleaned_docs: dict[str, str] = {}
+    for d in DOC_DIRS:
+        base = repo_root / d
+        if base.exists():
+            for p in sorted(base.rglob("*.md")):
+                rel = _rel(p, repo_root)
+                cleaned, unclosed = preprocess_doc(p.read_text(encoding="utf-8"))
+                cleaned_docs[rel] = cleaned
+                if unclosed:
+                    report.findings.append(
+                        AuditFinding("UNCLOSED_CODE_FENCE", rel, "fenced code block never closed before EOF")
+                    )
+
+    report.skills = skills
+
+    # 1. Master adapter routing completeness & unknown skill references
+    adapter_rel = "rules/kratos_adapter.md"
+    if adapter_rel not in cleaned_docs:
+        report.findings.append(
+            AuditFinding("MISSING_ADAPTER", adapter_rel, "master adapter rule file is missing")
+        )
+    else:
+        routed = extract_skill_mentions(cleaned_docs[adapter_rel])
+        for missing in sorted(skill_set - routed):
+            report.findings.append(
+                AuditFinding("MISSING_ADAPTER_ROUTE", adapter_rel, f"skill `{missing}` not routed")
+            )
+
+    for rel, txt in cleaned_docs.items():
+        for mentioned in sorted(extract_skill_mentions(txt)):
+            if mentioned not in skill_set:
+                report.findings.append(
+                    AuditFinding("UNKNOWN_SKILL_REF", rel, f"references unknown skill `{mentioned}`")
+                )
+
+    # 2. Explicit <plugin_dir>/... paths must stay inside repo_root and match file/dir kind
+    for rel, txt in cleaned_docs.items():
+        for subpath in re.findall(r"<plugin_dir>/([A-Za-z0-9_./\-]+)", txt):
+            is_dir_ref = subpath.endswith("/")
+            cleaned = subpath.rstrip("/.,;)")
+            if not cleaned:
+                report.findings.append(
+                    AuditFinding("BROKEN_PLUGIN_PATH", rel, f"empty/degenerate `<plugin_dir>/{subpath}`")
+                )
+                continue
+            target = (repo_root / cleaned).resolve()
+            in_bounds = target.is_relative_to(root_resolved) and target != root_resolved
+            kind_ok = target.is_dir() if is_dir_ref else target.is_file()
+            if not (in_bounds and kind_ok):
+                report.findings.append(
+                    AuditFinding("BROKEN_PLUGIN_PATH", rel, f"invalid or missing `<plugin_dir>/{subpath}`")
+                )
+
+    # 3. Skill body transition graph (post-frontmatter!) & cycle check
+    for skill in skills:
+        rel = f"skills/{skill}/SKILL.md"
+        body = cleaned_docs[rel]
+        next_skills = sorted(s for s in extract_skill_mentions(body) if s != skill and s in skill_set)
+        used_refs = sorted(r for r in ref_files if doc_references_plugin_file(body, r))
+        used_scripts = sorted(s for s in script_files if doc_references_plugin_file(body, s))
+        report.skill_edges[skill] = {
+            "skills": next_skills,
+            "refs": used_refs,
+            "scripts": used_scripts,
+        }
+
+    adj = {s: info["skills"] for s, info in report.skill_edges.items()}
+    cycles = find_skill_cycles(adj)
+    report.cycles = cycles
+    cycle_set = set(cycles)
+    for unexpected in sorted(cycle_set - allowed_cycles, key=lambda c: sorted(c)):
+        report.findings.append(
+            AuditFinding("UNEXPECTED_CYCLE", "skills/", f"unexpected skill cycle {sorted(unexpected)}")
+        )
+    for stale in sorted(allowed_cycles - cycle_set, key=lambda c: sorted(c)):
+        report.findings.append(
+            AuditFinding("STALE_ALLOWED_CYCLE", "skills/", f"stale allowed cycle {sorted(stale)}")
+        )
+
+    # 4. Entry-rooted BFS reachability across assets -> references -> scripts (blocks orphan rings & contagion)
+    entry_docs = [rel for rel in cleaned_docs if rel.startswith(("rules/", "skills/"))]
+
+    # 4a. Assets reachable from rules/ + skills/, then transitively across other assets (excluding self)
+    reachable_assets: set[str] = set()
+    for entry in entry_docs:
+        txt = cleaned_docs[entry]
+        for asset in asset_files:
+            if doc_references_asset(txt, asset):
+                reachable_assets.add(asset)
+    asset_queue = list(reachable_assets)
+    while asset_queue:
+        cur = asset_queue.pop()
+        txt = cleaned_docs[cur]
+        for asset in asset_files:
+            if asset != cur and asset not in reachable_assets and doc_references_asset(txt, asset):
+                reachable_assets.add(asset)
+                asset_queue.append(asset)
+    for orphan_asset in sorted(set(asset_files) - reachable_assets):
+        report.findings.append(
+            AuditFinding("ORPHAN_ASSET", orphan_asset, "not reachable from rules/ or skills/")
+        )
+
+    # 4b. References reachable from rules/ + skills/ + reachable_assets, then transitively across refs
+    ref_seeds = entry_docs + sorted(reachable_assets)
+    reachable_refs: set[str] = set()
+    for seed in ref_seeds:
+        txt = cleaned_docs[seed]
+        for ref in ref_files:
+            if doc_references_plugin_file(txt, ref):
+                reachable_refs.add(ref)
+    ref_queue = list(reachable_refs)
+    while ref_queue:
+        cur = ref_queue.pop()
+        txt = cleaned_docs[cur]
+        for ref in ref_files:
+            if ref != cur and ref not in reachable_refs and doc_references_plugin_file(txt, ref):
+                reachable_refs.add(ref)
+                ref_queue.append(ref)
+    for orphan_ref in sorted(set(ref_files) - reachable_refs):
+        report.findings.append(
+            AuditFinding("ORPHAN_REF", orphan_ref, "not reachable from rules/, skills/, or live assets")
+        )
+
+    # 4c. Scripts reachable from live docs only (never from orphan refs/assets!), plus local AST imports
+    live_docs = entry_docs + sorted(reachable_assets) + sorted(reachable_refs)
+    direct_scripts = {
+        s
+        for s in script_files
+        if any(doc_references_plugin_file(cleaned_docs[d], s) for d in live_docs)
+    }
+    reachable_scripts = set(direct_scripts)
+    script_queue = list(direct_scripts)
+    script_literals: dict[str, list[str]] = {}
+    by_stem = {Path(s).stem: s for s in script_files}
+    while script_queue:
+        cur = script_queue.pop()
+        imports, literals = parse_script_ast(repo_root / cur)
+        script_literals[cur] = literals
+        for mod in imports:
+            target = by_stem.get(mod)
+            if target and target not in reachable_scripts:
+                reachable_scripts.add(target)
+                script_queue.append(target)
+    for orphan_script in sorted(set(script_files) - reachable_scripts):
+        report.findings.append(
+            AuditFinding("ORPHAN_SCRIPT", orphan_script, "not reachable from live docs or local imports")
+        )
+
+    # 5. Dynamic protocol tag scanning (backticked + bare prose in docs; AST string literals in live scripts)
+    all_registered = cross_file_tags | local_tags
+    locations: dict[str, set[str]] = {t: set() for t in all_registered}
+    for rel, txt in cleaned_docs.items():
+        for tag in sorted(extract_tags(txt)):
+            if tag not in all_registered:
+                report.findings.append(
+                    AuditFinding("UNREGISTERED_TAG", rel, f"unregistered or drifted tag `{tag}`")
+                )
+            else:
+                locations[tag].add(rel)
+
+    for s in sorted(reachable_scripts):
+        literals = script_literals.get(s)
+        if literals is None:
+            _, literals = parse_script_ast(repo_root / s)
+        joined_literals = "\n".join(literals)
+        for tag in all_registered:
+            if tag in joined_literals:
+                locations[tag].add(s)
+
+    report.tag_locations = {t: sorted(files) for t, files in sorted(locations.items())}
+    for tag in sorted(cross_file_tags):
+        files = report.tag_locations[tag]
+        if len(files) == 0:
+            report.findings.append(
+                AuditFinding("UNUSED_REGISTERED_TAG", "CROSS_FILE_TAGS", f"`{tag}` appears in 0 files")
+            )
+        elif len(files) < 2:
+            report.findings.append(
+                AuditFinding(
+                    "DANGLING_CROSS_FILE_TAG",
+                    files[0],
+                    f"cross-file tag `{tag}` appears in only 1 file (missing other end)",
+                )
+            )
+    for tag in sorted(local_tags):
+        if len(report.tag_locations[tag]) == 0:
+            report.findings.append(
+                AuditFinding("UNUSED_REGISTERED_TAG", "LOCAL_TAGS", f"`{tag}` appears in 0 files")
+            )
+
+    return report
+
+
+def format_wiring_graph(report: AuditReport) -> str:
+    lines: list[str] = ["=== Kratos Plugin Wiring Topology ==="]
+    lines.append("\n[Skills -> Next Skills | Refs / Cards | Scripts]")
+    for skill, info in report.skill_edges.items():
+        nxt = ", ".join(info["skills"]) or "-"
+        refs = ", ".join(Path(r).name for r in info["refs"]) or "-"
+        scripts = ", ".join(Path(s).name for s in info["scripts"]) or "-"
+        lines.append(f"  {skill:18s} | next: {nxt:28s} | refs: {refs} | scripts: {scripts}")
+
+    cycles = [sorted(c) for c in report.cycles]
+    lines.append(f"\n[Skill Cycles] {cycles}")
+
+    lines.append("\n[Protocol Tags (Dynamically Scanned)]")
+    for tag, files in report.tag_locations.items():
+        scope = "cross" if tag in report.cross_file_tags else "local"
+        short = ", ".join(
+            Path(p).parent.name if p.endswith("SKILL.md") else Path(p).name for p in files
+        )
+        lines.append(f"  [{scope:5s}] {tag:36s} ({len(files)}) -> {short}")
+    return "\n".join(lines)

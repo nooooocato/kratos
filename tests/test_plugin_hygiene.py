@@ -1,209 +1,28 @@
 #!/usr/bin/env python3
-"""Structural hygiene & static wiring analyzer for the Kratos plugin.
-
-Checks manifest/frontmatter, skill routing completeness, cross-file references
-(skills, specialist cards, scripts, asset templates), orphan detection, skill
-transition reachability, and canonical protocol [TAG] producer/consumer wiring.
-
-Run as unit tests:
-    python -B -m unittest tests/test_plugin_hygiene.py -v
-
-Print live 1-screen wiring topology:
-    python -B tests/test_plugin_hygiene.py --graph
-"""
+"""Structural hygiene & TDD unit tests for the Kratos plugin wiring analyzer."""
 
 from __future__ import annotations
 
-import ast
 import json
 from pathlib import Path
 import re
 import sys
+import tempfile
 import unittest
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
-DOC_DIRS = ("rules", "skills", "references", "assets")
+TESTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TESTS_DIR.parent
+if str(TESTS_DIR) not in sys.path:
+    sys.path.insert(0, str(TESTS_DIR))
 
-# Single source of truth for Kratos protocol tags and their producer/consumer wiring.
-# Every new protocol tag MUST be registered here (prefer [UPPER_SNAKE] for new internal tags).
-TAG_REGISTRY: dict[str, dict[str, tuple[str, ...]]] = {
-    "[red_lock]": {
-        "producers": (
-            "assets/PROTOCOL.md",
-            "skills/kratos-work/SKILL.md",
-            "skills/kratos-review/SKILL.md",
-            "references/specialists/red-tester.md",
-            "references/specialists/integrator.md",
-            "references/swarm-scheduler.md",
-        ),
-        "consumers": (
-            "assets/PROTOCOL.md",
-            "skills/kratos-review/SKILL.md",
-            "references/specialists/e2a-verifier.md",
-        ),
-    },
-    "[checkpoint]": {
-        "producers": (
-            "assets/PROTOCOL.md",
-            "skills/kratos-work/SKILL.md",
-            "skills/kratos-review/SKILL.md",
-        ),
-        "consumers": (
-            "assets/PROTOCOL.md",
-            "skills/kratos-track/SKILL.md",
-            "skills/kratos-review/SKILL.md",
-        ),
-    },
-    "[TEST_DISPUTE]": {
-        "producers": (
-            "assets/PROTOCOL.md",
-            "skills/kratos-work/SKILL.md",
-            "skills/kratos-review/SKILL.md",
-            "references/specialists/integrator.md",
-            "references/swarm-scheduler.md",
-        ),
-        "consumers": (
-            "assets/PROTOCOL.md",
-            "references/specialists/e2a-verifier.md",
-        ),
-    },
-    "[CONTRACT_MUTATION]": {
-        "producers": ("references/specialists/e2a-verifier.md",),
-        "consumers": ("skills/kratos-review/SKILL.md",),
-    },
-    "[DEGRADED: same-session red tests]": {
-        "producers": (
-            "assets/PROTOCOL.md",
-            "references/specialists/red-tester.md",
-        ),
-        "consumers": (
-            "assets/PROTOCOL.md",
-            "skills/kratos-review/SKILL.md",
-            "references/specialists/e2a-verifier.md",
-        ),
-    },
-    "[DEGRADED: same-session review]": {
-        "producers": (
-            "assets/PROTOCOL.md",
-            "rules/kratos_adapter.md",
-            "references/specialists/e2a-verifier.md",
-        ),
-        "consumers": (
-            "assets/PROTOCOL.md",
-            "skills/kratos-review/SKILL.md",
-        ),
-    },
-    "[DEGRADED: same-session council]": {
-        "producers": ("skills/kratos-council/SKILL.md",),
-        "consumers": ("skills/kratos-council/SKILL.md",),
-    },
-    "[DEGRADED]": {
-        "producers": ("assets/PROTOCOL.md", "skills/kratos-council/SKILL.md"),
-        "consumers": ("assets/PROTOCOL.md",),
-    },
-    "[partial-pass: unresolved]": {
-        "producers": ("references/specialists/integrator.md",),
-        "consumers": ("references/swarm-scheduler.md",),
-    },
-    "[Live]": {
-        "producers": (
-            "skills/kratos-setup/SKILL.md",
-            "assets/product.md",
-            "assets/journeys.md",
-        ),
-        "consumers": ("assets/PROTOCOL.md",),
-    },
-    "[Horizon]": {
-        "producers": ("assets/PROTOCOL.md", "assets/product-ambitions.md"),
-        "consumers": ("assets/PROTOCOL.md", "skills/kratos-track/SKILL.md"),
-    },
-    "[Verified]": {
-        "producers": (
-            "references/specialists/librarian.md",
-            "skills/kratos-spike/SKILL.md",
-            "skills/kratos-hillclimb/SKILL.md",
-        ),
-        "consumers": ("assets/knowledge_index.md",),
-    },
-    "[External]": {
-        "producers": ("references/specialists/librarian.md",),
-        "consumers": ("references/specialists/librarian.md",),
-    },
-    "[Stale?]": {
-        "producers": ("scripts/drift_radar.py", "references/specialists/librarian.md"),
-        "consumers": ("skills/kratos-track/SKILL.md", "skills/kratos-review/SKILL.md"),
-    },
-    "[TBD: bootstrap]": {
-        "producers": ("assets/PROTOCOL.md", "skills/kratos-setup/SKILL.md"),
-        "consumers": (
-            "assets/PROTOCOL.md",
-            "scripts/protocol_gates.py",
-            "references/specialists/e2a-verifier.md",
-        ),
-    },
-    "[真 Bug]": {
-        "producers": ("references/specialists/playtester.md",),
-        "consumers": ("skills/kratos-review/SKILL.md",),
-    },
-    "[未定义 UB]": {
-        "producers": ("references/specialists/playtester.md",),
-        "consumers": ("assets/PROTOCOL.md", "skills/kratos-review/SKILL.md"),
-    },
-    "[体验摩擦]": {
-        "producers": ("references/specialists/playtester.md",),
-        "consumers": ("assets/PROTOCOL.md", "skills/kratos-review/SKILL.md"),
-    },
-    "[R1_DONE]": {
-        "producers": ("references/specialists/council-rules.md",),
-        "consumers": ("references/specialists/council-rules.md",),
-    },
-    "[KILL_SWITCH_HIT]": {
-        "producers": ("skills/kratos-council/SKILL.md",),
-        "consumers": ("skills/kratos-council/SKILL.md",),
-    },
-    "[GRADUATED_TO_CI]": {
-        "producers": ("skills/kratos-council/SKILL.md",),
-        "consumers": ("skills/kratos-council/SKILL.md",),
-    },
-    "[BOUNCE_BACK]": {
-        "producers": ("skills/kratos-council/SKILL.md",),
-        "consumers": ("skills/kratos-council/SKILL.md",),
-    },
-}
-
-# Syntax / template tokens inside backticks that are NOT protocol tags.
-NON_TAG_TOKENS = frozenset(
-    {
-        "[ ]",
-        "[x]",
-        "[~]",
-        "[:line]",
-        "[a, b]",
-        "[cfg(test)]",
-        "[DEC-YYYYMMDD-XX]",
-        "[path/or/module]",
-        "[slug.md]",
-        "[vulkan-sync2.md]",
-    }
+from plugin_wiring import (  # noqa: E402
+    ALLOWED_SKILL_CYCLES,
+    CROSS_FILE_TAGS,
+    LOCAL_TAGS,
+    AuditReport,
+    analyze_plugin,
+    format_wiring_graph,
 )
-
-# Asset filename aliases used when deployed into a target repo.
-ASSET_ALIASES: dict[str, tuple[str, ...]] = {
-    "knowledge_index.md": ("knowledge_index.md", "knowledge/index.md"),
-}
-
-# Expected intentional bidirectional transitions in the Kratos skill workflow.
-ALLOWED_SKILL_CYCLES: frozenset[frozenset[str]] = frozenset(
-    {
-        frozenset({"kratos-work", "kratos-review"}),
-        frozenset({"kratos-work", "kratos-hillclimb"}),
-        frozenset({"kratos-track", "kratos-spike"}),
-    }
-)
-
-
-def rel_posix(path: Path) -> str:
-    return path.relative_to(REPO_ROOT).as_posix()
 
 
 def parse_frontmatter(text: str) -> dict[str, str]:
@@ -233,108 +52,44 @@ def parse_frontmatter(text: str) -> dict[str, str]:
     return fields
 
 
-def iter_doc_files() -> list[Path]:
-    files: list[Path] = []
-    for d in DOC_DIRS:
-        base = REPO_ROOT / d
-        if base.exists():
-            files.extend(sorted(base.rglob("*.md")))
-    return files
+def write_tree(root: Path, files: dict[str, str]) -> None:
+    for rel, content in files.items():
+        p = root / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(content, encoding="utf-8")
 
 
-def normalize_tag(raw: str) -> str | None:
-    cleaned = raw.replace(r"\]", "]")
-    if cleaned in NON_TAG_TOKENS:
-        return None
-    if re.match(r"^\[\s*-[a-zA-Z]\s+", cleaned):
-        return None  # POSIX shell test expression like `[ -e "$p" ]`
-    if re.match(r"^\[red_lock\s*:", cleaned):
-        return "[red_lock]"
-    if re.match(r"^\[checkpoint\s*:", cleaned):
-        return "[checkpoint]"
-    return cleaned
-
-
-def extract_tags(text: str) -> set[str]:
-    stripped = re.sub(r"\[[^\]]+\]\([^)]+\)", "", text)
-    tags: set[str] = set()
-    for code_match in re.finditer(r"`([^`\n]+)`", stripped):
-        span = code_match.group(1)
-        for token in re.findall(r"\[[^\[\]\n]+\]", span):
-            norm = normalize_tag(token)
-            if norm is not None:
-                tags.add(norm)
-    return tags
-
-
-def script_local_imports(script_path: Path) -> set[str]:
-    tree = ast.parse(script_path.read_text(encoding="utf-8"), filename=str(script_path))
-    names: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                names.add(alias.name.split(".")[0])
-        elif isinstance(node, ast.ImportFrom) and node.module:
-            names.add(node.module.split(".")[0])
-    return names
-
-
-def build_wiring_snapshot() -> dict[str, object]:
-    skills = sorted(p.parent.name for p in (REPO_ROOT / "skills").glob("*/SKILL.md"))
-    skill_set = set(skills)
-    ref_files = sorted(rel_posix(p) for p in (REPO_ROOT / "references").rglob("*.md"))
-    script_files = sorted(rel_posix(p) for p in (REPO_ROOT / "scripts").glob("*.py"))
-    asset_files = sorted(rel_posix(p) for p in (REPO_ROOT / "assets").glob("*.md"))
-
-    ref_by_name = {Path(r).name: r for r in ref_files}
-    script_by_name = {Path(s).name: s for s in script_files}
-
-    doc_texts = {rel_posix(p): p.read_text(encoding="utf-8") for p in iter_doc_files()}
-    skill_edges: dict[str, dict[str, list[str]]] = {}
-
-    for skill in skills:
-        rel = f"skills/{skill}/SKILL.md"
-        txt = doc_texts[rel]
-        next_skills = sorted(
-            s for s in set(re.findall(r"\bkratos-[a-z]+\b", txt)) if s != skill and s in skill_set
-        )
-        cards = sorted(
-            ref_by_name[name]
-            for name in ref_by_name
-            if re.search(rf"(?<![\w\-]){re.escape(name)}(?![\w\-])", txt)
-        )
-        scripts = sorted(
-            script_by_name[name]
-            for name in script_by_name
-            if re.search(rf"(?<![\w\-]){re.escape(name)}(?![\w\-])", txt)
-        )
-        skill_edges[skill] = {"skills": next_skills, "refs": cards, "scripts": scripts}
-
+def minimal_valid_plugin() -> dict[str, str]:
+    """Build a minimal self-consistent synthetic Kratos plugin repo for negative/positive tests."""
     return {
-        "skills": skills,
-        "refs": ref_files,
-        "scripts": script_files,
-        "assets": asset_files,
-        "doc_texts": doc_texts,
-        "skill_edges": skill_edges,
+        "plugin.json": json.dumps({"name": "kratos", "version": "0.1.0"}) + "\n",
+        "AGENTS.md": "# Dev Rules\n- Load /agentic-core and /skill-taste.\n",
+        "rules/kratos_adapter.md": (
+            "---\ntrigger: model_decision\ndescription: adapter\n---\n"
+            "| `kratos-alpha` | `kratos-beta` |\n"
+        ),
+        "skills/kratos-alpha/SKILL.md": (
+            "---\nname: kratos-alpha\ndescription: Alpha skill. 不用于 kratos-beta。\n---\n"
+            "# Alpha\n"
+            "Call `kratos-beta`, read `card.md`, follow `PROTOCOL.md`, run `<plugin_dir>/scripts/tool.py`.\n"
+            "Emit `[X_TAG]` and local `[L_TAG]`.\n"
+            "Scratch path `/tmp/kratos-scratch-<id>` and `%TEMP%\\kratos-tmp-1` are ignored.\n"
+        ),
+        "skills/kratos-beta/SKILL.md": (
+            "---\nname: kratos-beta\ndescription: Beta skill.\n---\n"
+            "# Beta\n"
+            "Consume `[X_TAG]`.\n"
+        ),
+        "references/specialists/card.md": "# Card\nReads `[X_TAG]`.\n",
+        "scripts/tool.py": "import helper\nprint(helper.VALUE)\n",
+        "scripts/helper.py": "VALUE = 1\n",
+        "assets/AGENTS.md": "See [PROTOCOL.md](kratos/PROTOCOL.md) and `assets/PROTOCOL.md`.\n",
+        "assets/PROTOCOL.md": "# Protocol\nMentions `AGENTS.md` and `.work/recon.md`.\n",
     }
 
 
-def find_skill_cycles(edges: dict[str, list[str]]) -> list[frozenset[str]]:
-    """Find elementary directed cycles (as node sets) in the skill transition graph."""
-    cycles: set[frozenset[str]] = set()
-    nodes = sorted(edges)
-
-    def dfs(start: str, cur: str, path: list[str]) -> None:
-        for nxt in edges.get(cur, ()):
-            if nxt == start and len(path) >= 2:
-                cycles.add(frozenset(path))
-            elif nxt > start and nxt not in path:
-                dfs(start, nxt, [*path, nxt])
-
-    for n in nodes:
-        dfs(n, n, [n])
-    return sorted(cycles, key=lambda c: (len(c), sorted(c)))
+def finding_codes(report: AuditReport) -> set[str]:
+    return {f.code for f in report.findings}
 
 
 class KratosPluginHygieneTests(unittest.TestCase):
@@ -361,183 +116,257 @@ class KratosPluginHygieneTests(unittest.TestCase):
             "plugin dev AGENTS.md must stay at repo root so it does not leak into business repos",
         )
 
-    def test_master_adapter_routes_all_skills_and_no_dead_skill_refs(self) -> None:
-        snap = build_wiring_snapshot()
-        skills: list[str] = snap["skills"]  # type: ignore[assignment]
-        doc_texts: dict[str, str] = snap["doc_texts"]  # type: ignore[assignment]
+    def test_real_repo_passes_wiring_and_tag_static_analysis(self) -> None:
+        report = analyze_plugin(REPO_ROOT)
+        self.assertEqual(report.findings, [], "\n".join(str(f) for f in report.findings))
+        self.assertGreaterEqual(len(report.skills), 7)
+        self.assertEqual(set(report.cycles), ALLOWED_SKILL_CYCLES)
+        graph = format_wiring_graph(report)
+        self.assertIn("kratos-review", graph)
+        self.assertIn("[CONTRACT_MUTATION]", graph)
 
-        adapter_text = doc_texts["rules/kratos_adapter.md"]
-        routed = set(re.findall(r"\bkratos-[a-z]+\b", adapter_text))
-        self.assertEqual(
-            routed,
-            set(skills),
-            f"kratos_adapter.md routing mismatch: missing={set(skills) - routed}, extra={routed - set(skills)}",
-        )
 
-        # Every kratos-* mention across all plugin docs must match an existing skill.
-        for rel, txt in doc_texts.items():
-            for mentioned in re.findall(r"\bkratos-[a-z]+\b", txt):
-                self.assertIn(
-                    mentioned,
-                    skills,
-                    f"{rel} references unknown skill `{mentioned}`",
-                )
+class PluginWiringAnalyzerTddTests(unittest.TestCase):
+    """Negative & red-team tests proving every static check actually fails red on broken wiring."""
 
-    def test_plugin_paths_refs_scripts_and_assets_have_zero_broken_links_or_orphans(self) -> None:
-        snap = build_wiring_snapshot()
-        doc_texts: dict[str, str] = snap["doc_texts"]  # type: ignore[assignment]
-        ref_files: list[str] = snap["refs"]  # type: ignore[assignment]
-        script_files: list[str] = snap["scripts"]  # type: ignore[assignment]
-        asset_files: list[str] = snap["assets"]  # type: ignore[assignment]
+    SYNTH_CROSS = frozenset({"[X_TAG]"})
+    SYNTH_LOCAL = frozenset({"[L_TAG]"})
 
-        # 1. Explicit <plugin_dir>/... paths must resolve to real files/dirs.
-        for rel, txt in doc_texts.items():
-            for subpath in re.findall(r"<plugin_dir>/([A-Za-z0-9_./\-]+)", txt):
-                cleaned = subpath.rstrip("/.,;)")
-                target = REPO_ROOT / cleaned
-                self.assertTrue(
-                    target.exists(),
-                    f"{rel} points to missing plugin path `<plugin_dir>/{cleaned}`",
-                )
-
-        # 2. Every reference doc must be referenced by at least one other plugin doc.
-        for ref in ref_files:
-            name = Path(ref).name
-            callers = [
-                rel
-                for rel, txt in doc_texts.items()
-                if rel != ref and re.search(rf"(?<![\w\-]){re.escape(name)}(?![\w\-])", txt)
-            ]
-            self.assertTrue(callers, f"orphan reference doc never wired from any skill/rule: {ref}")
-
-        # 3. Every script in scripts/ must be doc-referenced or imported by a reachable script.
-        direct_scripts = {
-            s
-            for s in script_files
-            if any(
-                re.search(rf"(?<![\w\-]){re.escape(Path(s).name)}(?![\w\-])", txt)
-                for txt in doc_texts.values()
-            )
-        }
-        reachable_scripts = set(direct_scripts)
-        queue = list(direct_scripts)
-        by_stem = {Path(s).stem: s for s in script_files}
-        while queue:
-            cur = queue.pop()
-            for mod in script_local_imports(REPO_ROOT / cur):
-                target = by_stem.get(mod)
-                if target and target not in reachable_scripts:
-                    reachable_scripts.add(target)
-                    queue.append(target)
-        orphan_scripts = sorted(set(script_files) - reachable_scripts)
-        self.assertEqual(orphan_scripts, [], f"orphan scripts not wired by docs or imports: {orphan_scripts}")
-
-        # 4. Every asset template must be wired by kratos-setup, PROTOCOL.md, or assets/AGENTS.md.
-        asset_hub_text = "\n".join(
-            doc_texts[k]
-            for k in ("skills/kratos-setup/SKILL.md", "assets/PROTOCOL.md", "assets/AGENTS.md")
-        )
-        for asset in asset_files:
-            name = Path(asset).name
-            aliases = ASSET_ALIASES.get(name, (name,))
-            self.assertTrue(
-                any(alias in asset_hub_text for alias in aliases),
-                f"orphan asset template never referenced by setup/PROTOCOL/AGENTS: {asset}",
+    def _run(
+        self,
+        files: dict[str, str],
+        *,
+        cross: frozenset[str] = SYNTH_CROSS,
+        local: frozenset[str] = SYNTH_LOCAL,
+        allowed_cycles: frozenset[frozenset[str]] = frozenset(),
+    ) -> AuditReport:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write_tree(root, files)
+            return analyze_plugin(
+                root,
+                cross_file_tags=cross,
+                local_tags=local,
+                allowed_cycles=allowed_cycles,
             )
 
-    def test_skill_graph_has_no_unexpected_cycles(self) -> None:
-        snap = build_wiring_snapshot()
-        skill_edges: dict[str, dict[str, list[str]]] = snap["skill_edges"]  # type: ignore[assignment]
-        adj = {s: info["skills"] for s, info in skill_edges.items()}
-        cycles = find_skill_cycles(adj)
-        unexpected = [sorted(c) for c in cycles if c not in ALLOWED_SKILL_CYCLES]
+    def test_minimal_valid_synthetic_plugin_passes_cleanly(self) -> None:
+        report = self._run(minimal_valid_plugin())
+        self.assertEqual(report.findings, [], report.findings)
+        self.assertEqual(report.skills, ["kratos-alpha", "kratos-beta"])
+        self.assertEqual(report.skill_edges["kratos-alpha"]["skills"], ["kratos-beta"])
+        self.assertEqual(report.skill_edges["kratos-beta"]["skills"], [])
+        self.assertEqual(report.cycles, [])
         self.assertEqual(
-            unexpected,
-            [],
-            f"unexpected skill transition cycles detected (verify intent or break loop): {unexpected}",
+            report.tag_locations["[X_TAG]"],
+            [
+                "references/specialists/card.md",
+                "skills/kratos-alpha/SKILL.md",
+                "skills/kratos-beta/SKILL.md",
+            ],
         )
 
-    def test_protocol_tags_are_normalized_registered_and_wired_producer_to_consumer(self) -> None:
-        snap = build_wiring_snapshot()
-        doc_texts: dict[str, str] = snap["doc_texts"]  # type: ignore[assignment]
+    def test_catches_missing_adapter_route_and_unknown_multi_hyphen_skill(self) -> None:
+        files = minimal_valid_plugin()
+        files["rules/kratos_adapter.md"] = "---\ntrigger: model_decision\n---\n`kratos-alpha`\n"
+        files["skills/kratos-alpha/SKILL.md"] += "\nDelegate to `kratos-foo-bar`.\n"
+        report = self._run(files)
+        codes = finding_codes(report)
+        self.assertIn("MISSING_ADAPTER_ROUTE", codes)
+        self.assertIn("UNKNOWN_SKILL_REF", codes)
+        self.assertTrue(any("kratos-foo-bar" in f.detail for f in report.findings))
 
-        # 1. Zero unregistered/drifted tags, and every doc using a tag is wired in TAG_REGISTRY.
-        unregistered: list[str] = []
-        unwired_uses: list[str] = []
-        for rel, txt in doc_texts.items():
-            for tag in sorted(extract_tags(txt)):
-                if tag not in TAG_REGISTRY:
-                    unregistered.append(f"{rel}: {tag}")
-                else:
-                    known_files = set(TAG_REGISTRY[tag]["producers"]) | set(
-                        TAG_REGISTRY[tag]["consumers"]
-                    )
-                    if rel not in known_files:
-                        unwired_uses.append(f"{rel}: {tag}")
-        self.assertEqual(
-            unregistered,
-            [],
-            "unregistered or drifted protocol tags found (register in TAG_REGISTRY or normalize): "
-            + ", ".join(unregistered),
-        )
-        self.assertEqual(
-            unwired_uses,
-            [],
-            "protocol tag used in file not declared in TAG_REGISTRY producers/consumers: "
-            + ", ".join(unwired_uses),
+    def test_catches_broken_plugin_dir_path(self) -> None:
+        files = minimal_valid_plugin()
+        files["skills/kratos-beta/SKILL.md"] += "\nRun `<plugin_dir>/scripts/ghost.py`.\n"
+        report = self._run(files)
+        self.assertIn("BROKEN_PLUGIN_PATH", finding_codes(report))
+
+    def test_runtime_dot_work_path_cannot_mask_orphan_specialist_card(self) -> None:
+        # Red-team case: PROTOCOL.md mentions `.work/recon.md`, which must NOT count as wiring
+        # `references/specialists/recon.md`!
+        files = minimal_valid_plugin()
+        files["references/specialists/recon.md"] = "# Recon Card\n"
+        report = self._run(files)
+        self.assertIn("ORPHAN_REF", finding_codes(report))
+        self.assertTrue(
+            any("references/specialists/recon.md" in f.path for f in report.findings)
         )
 
-        # 2. Every registered tag has live producers and consumers that actually contain the tag.
-        for tag, wiring in TAG_REGISTRY.items():
-            producers = wiring["producers"]
-            consumers = wiring["consumers"]
-            self.assertTrue(producers, f"tag {tag} has no declared producers")
-            self.assertTrue(consumers, f"tag {tag} has no declared consumers")
+    def test_catches_orphan_script_and_orphan_asset_template(self) -> None:
+        files = minimal_valid_plugin()
+        files["scripts/unused_tool.py"] = "print('orphan')\n"
+        files["assets/orphan_doc.md"] = "# Unused\n"
+        report = self._run(files)
+        codes = finding_codes(report)
+        self.assertIn("ORPHAN_SCRIPT", codes)
+        self.assertIn("ORPHAN_ASSET", codes)
 
-            for role, paths in (("producer", producers), ("consumer", consumers)):
-                for rel in paths:
-                    full = REPO_ROOT / rel
-                    self.assertTrue(full.exists(), f"tag {tag} {role} file missing: {rel}")
-                    if rel.endswith(".md"):
-                        present = tag in extract_tags(doc_texts[rel])
-                    else:
-                        # Python script check (e.g., drift_radar.py emitting [Stale?] or protocol_gates.py parsing TBD)
-                        raw = full.read_text(encoding="utf-8")
-                        needle = "TBD" if tag == "[TBD: bootstrap]" else tag
-                        present = needle in raw
-                    self.assertTrue(
-                        present,
-                        f"broken tag wiring: {tag} declared {role} `{rel}` does not contain it",
-                    )
+    def test_frontmatter_exclusions_do_not_create_fake_cycles_while_body_cycles_caught(self) -> None:
+        # In minimal_valid_plugin(), kratos-alpha frontmatter says "不用于 kratos-beta" and body
+        # calls kratos-beta; beta does NOT call alpha -> 0 cycles.
+        # Now add a body transition beta -> alpha without allowlisting it -> UNEXPECTED_CYCLE.
+        files = minimal_valid_plugin()
+        files["skills/kratos-beta/SKILL.md"] += "\nLoop back to `kratos-alpha`.\n"
+        report = self._run(files)
+        self.assertIn("UNEXPECTED_CYCLE", finding_codes(report))
 
+        # Passing a stale allowed_cycles entry that does not exist must be flagged.
+        clean_report = self._run(
+            minimal_valid_plugin(),
+            allowed_cycles=frozenset({frozenset({"kratos-alpha", "kratos-beta"})}),
+        )
+        self.assertIn("STALE_ALLOWED_CYCLE", finding_codes(clean_report))
 
-def print_wiring_graph() -> None:
-    snap = build_wiring_snapshot()
-    skill_edges: dict[str, dict[str, list[str]]] = snap["skill_edges"]  # type: ignore[assignment]
-    print("=== Kratos Plugin Wiring Topology ===")
-    print("\n[Skills -> Next Skills | Specialist Cards / Refs | Scripts]")
-    for skill, info in skill_edges.items():
-        nxt = ", ".join(info["skills"]) or "-"
-        refs = ", ".join(Path(r).name for r in info["refs"]) or "-"
-        scripts = ", ".join(Path(s).name for s in info["scripts"]) or "-"
-        print(f"  {skill:18s} | next: {nxt:28s} | refs: {refs} | scripts: {scripts}")
+    def test_catches_bare_and_backticked_unregistered_tags_while_ignoring_fences_and_links(self) -> None:
+        files = minimal_valid_plugin()
+        files["skills/kratos-beta/SKILL.md"] += (
+            "\n```markdown\n[FENCED_FAKE_TAG]\n```\n"
+            "Link [not_a_tag](https://example.com) and Rust `#[cfg(test)]`.\n"
+            "Bare drifted tag [X_TAG: 随便写] without backticks!\n"
+        )
+        report = self._run(files)
+        unreg = [f for f in report.findings if f.code == "UNREGISTERED_TAG"]
+        self.assertEqual(len(unreg), 1, unreg)
+        self.assertIn("[X_TAG: 随便写]", unreg[0].detail)
 
-    adj = {s: info["skills"] for s, info in skill_edges.items()}
-    cycles = [sorted(c) for c in find_skill_cycles(adj)]
-    print(f"\n[Skill Cycles] {cycles} (all expected: {all(frozenset(c) in ALLOWED_SKILL_CYCLES for c in cycles)})")
+    def test_catches_dangling_cross_file_tag_and_unused_registered_tag(self) -> None:
+        files = minimal_valid_plugin()
+        # Remove [X_TAG] from beta and card so it only exists in 1 file (dangling!)
+        files["skills/kratos-beta/SKILL.md"] = "---\nname: kratos-beta\ndescription: Beta.\n---\n# Beta\n"
+        files["references/specialists/card.md"] = "# Card\n"
+        report = self._run(
+            files,
+            cross=frozenset({"[X_TAG]", "[NEVER_USED_CROSS]"}),
+            local=frozenset({"[L_TAG]", "[NEVER_USED_LOCAL]"}),
+        )
+        codes = finding_codes(report)
+        self.assertIn("DANGLING_CROSS_FILE_TAG", codes)
+        self.assertIn("UNUSED_REGISTERED_TAG", codes)
 
-    print("\n[Protocol Tags: Producers -> Consumers]")
-    for tag, wiring in TAG_REGISTRY.items():
-        prods = ", ".join(Path(p).name if not p.endswith("SKILL.md") else Path(p).parent.name for p in wiring["producers"])
-        cons = ", ".join(Path(p).name if not p.endswith("SKILL.md") else Path(p).parent.name for p in wiring["consumers"])
-        print(f"  {tag:36s} | {prods}  -->  {cons}")
+    def test_redteam_mutual_orphan_ref_ring_and_contagion_to_script(self) -> None:
+        files = minimal_valid_plugin()
+        files["references/orphan_a.md"] = "See `orphan_b.md`.\n"
+        files["references/orphan_b.md"] = "See `orphan_a.md` and run `scripts/dead.py`.\n"
+        files["scripts/dead.py"] = "print(1)\n"
+        report = self._run(files)
+        codes = finding_codes(report)
+        self.assertIn("ORPHAN_REF", codes)
+        self.assertIn("ORPHAN_SCRIPT", codes)
+        orphan_paths = {f.path for f in report.findings if f.code in {"ORPHAN_REF", "ORPHAN_SCRIPT"}}
+        self.assertEqual(
+            orphan_paths,
+            {"references/orphan_a.md", "references/orphan_b.md", "scripts/dead.py"},
+        )
+
+    def test_redteam_missing_adapter_and_asset_isolation_substring_and_subdirs(self) -> None:
+        # 1. Missing rules/kratos_adapter.md must fail loudly.
+        files = minimal_valid_plugin()
+        del files["rules/kratos_adapter.md"]
+        report = self._run(files)
+        self.assertIn("MISSING_ADAPTER", finding_codes(report))
+
+        # 2. Asset self-ref/mutual island detached from skills, substring collision (.work/recon.md),
+        #    and subdirectory orphans in assets/ and scripts/.
+        files2 = minimal_valid_plugin()
+        files2["skills/kratos-alpha/SKILL.md"] = files2["skills/kratos-alpha/SKILL.md"].replace(
+            "follow `PROTOCOL.md`, ", ""
+        )
+        files2["assets/recon.md"] = "# Fake recon asset\n"
+        files2["assets/sub/orphan.md"] = "# Subdir orphan\n"
+        files2["scripts/sub/orphan.py"] = "print('sub')\n"
+        report2 = self._run(files2)
+        orphan_assets = {f.path for f in report2.findings if f.code == "ORPHAN_ASSET"}
+        self.assertTrue(
+            {"assets/PROTOCOL.md", "assets/AGENTS.md", "assets/recon.md", "assets/sub/orphan.md"}
+            <= orphan_assets,
+            report2.findings,
+        )
+        self.assertIn("ORPHAN_SCRIPT", finding_codes(report2))
+
+    def test_redteam_inline_triple_backtick_unclosed_fence_and_html_comments(self) -> None:
+        # Inline ```code``` on line start must NOT swallow rest of file.
+        files = minimal_valid_plugin()
+        files["skills/kratos-beta/SKILL.md"] += "\n```[X_TAG]``` note.\n[DRIFT_AFTER_INLINE]\n"
+        report = self._run(files)
+        self.assertIn("UNREGISTERED_TAG", finding_codes(report))
+
+        # Unclosed code fence must report UNCLOSED_CODE_FENCE.
+        files_unclosed = minimal_valid_plugin()
+        files_unclosed["skills/kratos-beta/SKILL.md"] += "\n```markdown\nnever closed\n"
+        self.assertIn("UNCLOSED_CODE_FENCE", finding_codes(self._run(files_unclosed)))
+
+        # HTML-commented references/tags must NOT keep orphans or cross-file tags alive.
+        files_comment = minimal_valid_plugin()
+        files_comment["skills/kratos-beta/SKILL.md"] = (
+            "---\nname: kratos-beta\ndescription: Beta.\n---\n# Beta\n"
+            "<!-- deprecated: [X_TAG], scripts/dead.py -->\n"
+        )
+        files_comment["references/specialists/card.md"] = "# Card\n"
+        files_comment["scripts/dead.py"] = "print('dead')\n"
+        report_c = self._run(files_comment)
+        self.assertIn("DANGLING_CROSS_FILE_TAG", finding_codes(report_c))
+        self.assertIn("ORPHAN_SCRIPT", finding_codes(report_c))
+
+    def test_redteam_slash_skill_case_underscore_cjk_and_3node_cycle(self) -> None:
+        files = minimal_valid_plugin()
+        files["rules/kratos_adapter.md"] = (
+            "---\ntrigger: model_decision\n---\n`kratos-alpha` `kratos-beta` `kratos-gamma`\n"
+        )
+        files["skills/kratos-gamma/SKILL.md"] = (
+            "---\nname: kratos-gamma\ndescription: Gamma.\n---\n"
+            "转交kratos-alpha处理，并测试 /kratos-ghost、kratos-Alpha、kratos-foo_bar。\n"
+        )
+        files["skills/kratos-beta/SKILL.md"] += "\nGo to /kratos-gamma.\n"
+        report = self._run(files)
+        codes = finding_codes(report)
+        self.assertIn("UNEXPECTED_CYCLE", codes)
+        unknowns = {f.detail for f in report.findings if f.code == "UNKNOWN_SKILL_REF"}
+        for expected in ("kratos-ghost", "kratos-Alpha", "kratos-foo_bar"):
+            self.assertTrue(any(expected in d for d in unknowns), f"missed {expected} in {unknowns}")
+
+    def test_redteam_plugin_dir_traversal_empty_and_bare_dir(self) -> None:
+        files = minimal_valid_plugin()
+        files["skills/kratos-beta/SKILL.md"] += (
+            "\nBad paths: `<plugin_dir>/..`, `<plugin_dir>/...`, `<plugin_dir>/scripts`.\n"
+        )
+        report = self._run(files)
+        broken = [f for f in report.findings if f.code == "BROKEN_PLUGIN_PATH"]
+        self.assertEqual(len(broken), 3, broken)
+
+    def test_redteam_tag_edge_cases_script_comments_relative_import_and_graph_scope(self) -> None:
+        files = minimal_valid_plugin()
+        files["scripts/tool.py"] = "from . import helper\n# old comment [X_TAG]\nprint(helper.VALUE)\n"
+        files["skills/kratos-beta/SKILL.md"] = (
+            "---\nname: kratos-beta\ndescription: Beta.\n---\n"
+            "Bad [SPACE_LINK](see section 2), nested [OUTER [x]], bad param [red_lock:], [red_lock: garbage].\n"
+        )
+        files["references/specialists/card.md"] = "# Card\n"
+        report = self._run(files)
+        # Relative import `from . import helper` must NOT false-positive as ORPHAN_SCRIPT.
+        self.assertNotIn("ORPHAN_SCRIPT", finding_codes(report))
+        # Comment `# old comment [X_TAG]` in tool.py must NOT keep [X_TAG] alive!
+        self.assertIn("DANGLING_CROSS_FILE_TAG", finding_codes(report))
+        unreg = [f.detail for f in report.findings if f.code == "UNREGISTERED_TAG"]
+        for bad in ("[SPACE_LINK]", "[OUTER [x]]", "[red_lock:]", "[red_lock: garbage]"):
+            self.assertTrue(any(bad in d for d in unreg), f"missed {bad} in {unreg}")
+
+        # format_wiring_graph must respect custom cross_file_tags (not hardcode global CROSS_FILE_TAGS).
+        valid_report = self._run(minimal_valid_plugin())
+        graph = format_wiring_graph(valid_report)
+        self.assertIn("[cross] [X_TAG]", graph)
+        self.assertIn("[local] [L_TAG]", graph)
 
 
 if __name__ == "__main__":
     if "--graph" in sys.argv:
         sys.argv.remove("--graph")
-        suite = unittest.defaultTestLoader.loadTestsFromTestCase(KratosPluginHygieneTests)
-        result = unittest.TextTestRunner(verbosity=0).run(suite)
-        print_wiring_graph()
-        sys.exit(0 if result.wasSuccessful() else 1)
+        report = analyze_plugin(REPO_ROOT)
+        print(format_wiring_graph(report))
+        if report.findings:
+            print("\n=== FINDINGS ===")
+            for f in report.findings:
+                print(f"  [{f.code}] {f.path}: {f.detail}")
+            sys.exit(1)
+        sys.exit(0)
     unittest.main()
