@@ -28,10 +28,10 @@ description: >-
 - **裁判与驱动缺口显性化**：对照 `PROTOCOL.md §5` 门禁契约（含 `drift_radar` 标出的缺口与 `N/A (<reason>)` 过期项）及本轨交互驱动需求向人类亮明：非纯文档轨的 `L0`/`L1` 须编入首个前置 Milestone 落地回写 §5（不可签放弃清单）；`L2`–`L4` 或交互驱动编入前置 Milestone 或签入「放弃清单」，禁拖到验真期撞 `Blocked`。
 
 ## 4. 落盘 `spec.md` 与 `plan.md`（含 `Drain` 切点）
-请人类确认前先在顶部给简洁人话 Double-Check（见 `PROTOCOL.md §4`；拟在 `kratos-work` 启用 `/swarm` 并行分片时，顺带按 `<plugin_dir>/references/agy-models.md` 列出 `分片/合流/裁判 → 模型×档位` 并在 `plan.md` 标明 Phase 接口骨架与可选外边界黑盒测试槽位同轮过目拍板）；**若雷达本轮输出了已核销热点、关联 `[Stale?]` 知识卡或非空否决清单，须在此公开澄清，不静默吞警告**。确认后落盘 `kratos/tracks/<slug>_YYYYMMDD/` 并更新 `tracks.md`：
+请人类确认前先在顶部给简洁人话 Double-Check（见 `PROTOCOL.md §4`；拟在 `kratos-work` 启用 `/swarm` 并行分片时，顺带按 `<plugin_dir>/references/agy-models.md` 列出 `分片/合流/裁判 → 模型×档位` 及各分片「独立红锁 / 低风险直出」分流，并在 `plan.md` 标明按需接口骨架与可选外边界黑盒测试槽位同轮过目拍板）；**若雷达本轮输出了已核销热点、关联 `[Stale?]` 知识卡或非空否决清单，须在此公开澄清，不静默吞警告**。确认后落盘 `kratos/tracks/<slug>_YYYYMMDD/` 并更新 `tracks.md`：
 - **`spec.md`（Tier-3 唯一动态阈值源）**：写清目标与基线、必保契约与同期要删的旧路径、涉交互轨的**受影响旅程与预期态**、**放弃清单与禁抢跑项**、唯一数值预算与外部裁判（`L0`–`L4`，新建裁判待前置 Milestone 落地可跑后再回写 `PROTOCOL.md §5`）+ Kill-Switch、以及少量**非排他起始锚点**（主改入口、命中知识卡与禁改区）。
 - **`plan.md`（结果里程碑粒度）**：
-  - 按可独立回滚的若干 Phase 组织；若总范围跨多个独立子系统或需求过重，默认拆为串行子轨（或设轨中人工复核，防中间 Phase 自动放行把偏差放大到终局）。
-  - 每个 Milestone 写清可观测结果、不变量与验证命令（不微操私有函数名）；**仅 `0`-caller 死码可先删，活跃旧路径的退役须与替代接线绑在同一原子 Milestone**。
+  - **单轨聚焦原则**：按可独立回滚的 Phase 组织（单轨优先保持 1–2 个聚焦 Phase）。若需求横跨 ≥2 条可各自独立交付验收的子系统或产品线，**默认在 HITL #2 拆为多条串行短 Track 逐一交付归档并清屏**（防单轨膨胀触发长会话上下文腐化与跨线拖累），仅在人类显式要求捆绑或存在不可拆的原子耦合时合为一轨。
+  - 每个 Milestone 写清可观测结果、不变量、风险档位（标清「独立红锁」或「低风险直出」，与 `red-tester.md` 边界一致）与验证命令（不微操私有函数名）；**仅 `0`-caller 死码可先删，活跃旧路径的退役须与替代接线绑在同一原子 Milestone**。
   - 涉交互 Phase 须按 `PROTOCOL.md §4` 明确操作驱动、隔离测试数据与实态回读/输出证据目标（缺驱动按 §3 置为前置 Milestone 并可派 `toolsmith.md` 落地，或签入「放弃清单」）；每 Phase 末留交接快照与 `[checkpoint]` 槽位。
 - 按需将跨轨前瞻契约入 `ACTIVE.md`，被拍死路线入 `decisions/archive/REJECTED-<slug>.md`；按 `PROTOCOL.md §4` 从 `BACKLOG.md` 移出本轨吸收项并补记延后的近期非 `[Horizon]` 项；提交 `chore(kratos): init track '<id>'`。Deep 轨或准备换轻量模型 Rush 时，推荐在此清屏开新会话接 `kratos-work`。
