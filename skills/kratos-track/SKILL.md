@@ -28,7 +28,7 @@ description: >-
 - **裁判与驱动缺口显性化**：对照 `PROTOCOL.md §5` 门禁契约（含 `drift_radar` 标出的缺口与 `N/A (<reason>)` 过期项）及本轨交互驱动需求向人类亮明：非纯文档轨的 `L0`/`L1` 须编入首个前置 Milestone 落地回写 §5（不可签放弃清单）；`L2`–`L4` 或交互驱动编入前置 Milestone 或签入「放弃清单」，禁拖到验真期撞 `Blocked`。
 
 ## 4. 落盘 `spec.md` 与 `plan.md`（含 `Drain` 切点）
-请人类确认前先在顶部给简洁人话 Double-Check（见 `PROTOCOL.md §4`；拟在 `kratos-work` 启用 `/swarm` 并行分片时，顺带按 `<plugin_dir>/references/agy-models.md` 列出 `分片/裁判 → 模型×档位` 同轮过目拍板）；**若雷达本轮输出了已核销热点、关联 `[Stale?]` 知识卡或非空否决清单，须在此公开澄清，不静默吞警告**。确认后落盘 `kratos/tracks/<slug>_YYYYMMDD/` 并更新 `tracks.md`：
+请人类确认前先在顶部给简洁人话 Double-Check（见 `PROTOCOL.md §4`；拟在 `kratos-work` 启用 `/swarm` 并行分片时，顺带按 `<plugin_dir>/references/agy-models.md` 列出 `分片/合流/裁判 → 模型×档位` 并在 `plan.md` 标明 Phase 接口骨架与可选外边界黑盒测试槽位同轮过目拍板）；**若雷达本轮输出了已核销热点、关联 `[Stale?]` 知识卡或非空否决清单，须在此公开澄清，不静默吞警告**。确认后落盘 `kratos/tracks/<slug>_YYYYMMDD/` 并更新 `tracks.md`：
 - **`spec.md`（Tier-3 唯一动态阈值源）**：写清目标与基线、必保契约与同期要删的旧路径、涉交互轨的**受影响旅程与预期态**、**放弃清单与禁抢跑项**、唯一数值预算与外部裁判（`L0`–`L4`，新建裁判待前置 Milestone 落地可跑后再回写 `PROTOCOL.md §5`）+ Kill-Switch、以及少量**非排他起始锚点**（主改入口、命中知识卡与禁改区）。
 - **`plan.md`（结果里程碑粒度）**：
   - 按可独立回滚的若干 Phase 组织；若总范围跨多个独立子系统或需求过重，默认拆为串行子轨（或设轨中人工复核，防中间 Phase 自动放行把偏差放大到终局）。

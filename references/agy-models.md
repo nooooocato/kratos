@@ -23,12 +23,13 @@
   1. **`recon`（前置只读刮研）**：`Gemini Helium (High)`（别名回退 `flash`）——极快、长上下文准、少复读。
   2. **`librarian`（知识卡蒸馏）**：`Gemini Carbon (Medium)`（4.2% 最低幻觉首选）或求快选 `Gemini Neon (Medium/High)`（别名回退 `pro`）——**禁派 `Helium (XHigh)` 或 `Claude` 凭记忆写外部事实**。
   3. **`red-tester`（独立红灯契约测试员）**：`Gemini Neon (High)`（高危安全/并发对抗可升 `XHigh`，别名回退 `pro`；严禁低于实现写手档位）——低幻觉、边界对抗严密；禁派轻模型降维写契约测试。
-  4. **`/swarm` 并行写手（`workspace: "share"`）**：常规正交分片用 `Gemini Helium (High)`；跨文件复杂重构分片用 `Gemini Helium (XHigh)`；核心硬骨头/并发状态机分片用 `Gemini Neon (High/XHigh)`。*(仅注意同机并发重构建/重测试时错峰或限并发防本地 CPU/IO 互卡。)*
-  5. **`toolsmith`（开发/试吃工具匠与 2-Fix 探针）**：`Gemini Neon (High/XHigh)`（别名回退 `pro`）——造操控/观测脚手架与连卡 2 轮破局。
-  6. **`e2a-verifier`（分级冷验，硬铁律：裁判档位严禁低于写手档位）**：
+  4. **`/swarm` 并行写手（`workspace: "share"`，`LLM-IO` 槽）**：常规正交分片用 `Gemini Helium (High)`；跨文件复杂重构分片用 `Gemini Helium (XHigh)`；核心硬骨头/并发状态机分片用 `Gemini Neon (High/XHigh)`。*(按 `swarm-scheduler.md` 分槽调度，写手免跑重构建/全量验证。)*
+  5. **`integrator`（`/swarm` 单轨合流构建员，`workspace: "inherit"`，独占 `CPU-Build` 槽）**：默认 `Gemini Helium (High)`（机械合流、单次增量编译与报错归因极快，别拿 `Carbon`/`Neon XHigh` 烧在跑构建读日志上；复杂跨模块冲突分诊可按需升 `Helium (XHigh)` 或 `Neon (High)`）；**严禁替代独立冷 `e2a-verifier`**。
+  6. **`toolsmith`（开发/试吃工具匠与 2-Fix 探针）**：`Gemini Neon (High/XHigh)`（别名回退 `pro`）——造操控/观测脚手架与连卡 2 轮破局。
+  7. **`e2a-verifier`（分级冷验，硬铁律：裁判档位严禁低于写手档位）**：
      - **中间 Phase 常规冷验**（有 `L0`–`L3` 门禁兜底）：`Gemini Helium (XHigh)` 或 `Gemini Neon (High)`（写手若已是 `Neon`，裁判须配 `Neon High/XHigh` 或同级旗舰 `Carbon High`；别名回退 `pro`）。
      - **Final Phase 全轨 6 轴终局冷审**：**`Gemini Neon (High/XHigh)`** 或高危安全/并发向同级旗舰 **`Gemini Carbon (High)`**（别名回退 `pro`）。
-  7. **`playtester`（零源码黑盒多模态试吃员）**：**`Gemini Neon (High)`**（重度复杂 UI 交互可升 `XHigh`，别名回退 `pro`）——多模态识图准、极低编造率；禁派 `Helium Low/Med` 防看图脑补。
+  8. **`playtester`（零源码黑盒多模态试吃员）**：**`Gemini Neon (High)`**（重度复杂 UI 交互可升 `XHigh`，别名回退 `pro`）——多模态识图准、极低编造率；禁派 `Helium Low/Med` 防看图脑补。
 
 ## 3. `kratos-council` 开席配席速查（开席前须亮表获用户确认）
 

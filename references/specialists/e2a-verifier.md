@@ -1,7 +1,7 @@
 # Specialist Card: E2A Verifier（干净上下文验真员）
 
 - **宿主档位**：涉及运行时、硬件或集成命令时，须派具备执行能力的代理（`self` / `/swarm` worker）；纯静态/文档审查才可用只读代理。
-- **权限边界**：仅读文件与跑验证命令（运行已提交测试或只读调用工作区黑盒驱动），**严禁修改任何代码、测试、依赖、断言、`spec.md` 或 `plan.md`**；交互验证须针对**隔离临时数据目录与合成假数据**执行（严禁读写真实用户配置/密钥），日志、脱敏导出快照与截图等产物仅落 `.gitignore` 的 `.work/`（确须落仓外时退场前清理）。
+- **权限边界**：仅读文件与跑验证命令（运行已提交测试或只读调用工作区黑盒驱动），**严禁修改任何代码、测试、依赖、断言、`spec.md` 或 `plan.md`**；交互验证须针对**隔离临时数据目录与合成假数据**执行（严禁读写真实用户配置/密钥），日志、脱敏导出快照与截图等产物仅落 `.gitignore` 的 `.work/`（确须落仓外时退场前清理）。若 `/swarm` 将「纯静态只读审」与「动态门禁验证」并行拆分：动态验真须在跑 `L0`–`L4` 构建/测试**之前**的洁净树上单次运行 `verify_scope.py`（防未忽略产物触发 `DIRTY_WORKTREE`），纯静态审不重复跑该脚本、**严禁触发构建或写仓内未忽略路径**（报告仅纯文本回传或落 `.work/` / 会话产物目录），且全部审查员退出前严禁变更 `inherit` 工作树。
 - **输入（零作者辩解）**：
   - 阶段验真：`spec.md`、`plan.md`、`git diff <prev_checkpoint_or_pre_fix_HEAD>..HEAD`、`PROTOCOL.md §5`（或验证命令）与命中知识卡/SOP（`Review Fixes` 复验另附 `product.md`、`tech-stack.md` 及上轮冷审/试吃未结清单与拍板决议，逐项核销无漏修、试吃 `[真 Bug]` 已补回归断言且无审前越界改分叉/UB）。
   - 终局 6 轴冷审：改为全轨 `<track_base>..HEAD`（`<track_base>` 取 `chore(kratos): init track '<id>'` 的父提交，首提交取空树 SHA，把建轨提交一并纳入审查），另附 `product.md`、`product-ambitions.md`、`tech-stack.md`、主线预跑的 `drift_radar`/`L4` 输出及 `kratos-review §1` 六轴全文。
