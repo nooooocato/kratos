@@ -1,0 +1,35 @@
+#!/usr/bin/env sh
+set -eu
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+
+cleanup_caches() {
+  find "$REPO_ROOT" \
+    -path "$REPO_ROOT/.git" -prune -o \
+    \( -type d \( -name '__pycache__' -o -name '.pytest_cache' -o -name '.mypy_cache' -o -name '.ruff_cache' -o -name 'htmlcov' \) -exec rm -rf {} + \) \
+    -o \( -type f \( -name '*.pyc' -o -name '*.pyo' -o -name '.coverage' \) -exec rm -f {} + \) \
+    2>/dev/null || true
+}
+
+trap cleanup_caches EXIT
+cleanup_caches
+
+STAGED_CACHES="$(git diff --cached --name-only | grep -E '(^|/)(__pycache__|\.pytest_cache|\.mypy_cache|\.ruff_cache|htmlcov)(/|$)|\.(pyc|pyo)$|(^|/)\.coverage$' || true)"
+if [ -n "$STAGED_CACHES" ]; then
+  echo "[pre-commit] Blocked: staged test/cache artifacts detected:" >&2
+  echo "$STAGED_CACHES" >&2
+  echo "Run: git reset -- <paths>" >&2
+  exit 1
+fi
+
+export PYTHONDONTWRITEBYTECODE=1
+if command -v python >/dev/null 2>&1; then
+  PY_BIN="python"
+elif command -v python3 >/dev/null 2>&1; then
+  PY_BIN="python3"
+else
+  echo "[pre-commit] Error: python/python3 not found on PATH." >&2
+  exit 1
+fi
+
+(cd "$REPO_ROOT" && "$PY_BIN" -B -m unittest discover -s tests)
