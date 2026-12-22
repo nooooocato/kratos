@@ -4,13 +4,20 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 
-SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "verify_scope.py"
+SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
+SCRIPT = SCRIPTS_DIR / "verify_scope.py"
+if str(SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPTS_DIR))
+
+import locked_tests  # noqa: E402
 
 
 def run_git(repo: Path, *args: str) -> str:
@@ -362,6 +369,94 @@ class LockedFromVerifyScopeTests(unittest.TestCase):
                 if f["type"] == "LOCKED_TEST_MODIFIED"
             }
             self.assertEqual(mod_files, {"tests/m1.rs"})
+
+    def test_large_fixture_batch_and_special_paths_worktree_via_stdin_paths(self) -> None:
+        """Regression: >32KB total locked path length + spaces/UTF-8/dash/quote work on all OSes."""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            commit_files(repo, {"src/app.py": "x = 1\n"}, "base")
+
+            # Exceed Windows CreateProcess 32,768-char argv limit (>40KB of relative paths)
+            # while staying comfortably under Windows MAX_PATH (260 chars).
+            locked_files: dict[str, str] = {}
+            for i in range(350):
+                rel = (
+                    f"tests/golden_fixtures/batch_{i // 60:02d}/"
+                    f"cmdline_pressure_padding_segment_for_windows_limit/"
+                    f"fixture_case_{i:04d}_contract_payload.txt"
+                )
+                locked_files[rel] = f"case={i}\n"
+            special_space = "tests/golden fixtures/case 1.txt"
+            special_utf8 = "tests/中文 夹具/用例 1.txt"
+            special_dash = "-leading-dash-fixture.txt"
+            locked_files[special_space] = "space\n"
+            locked_files[special_utf8] = "utf8\n"
+            locked_files[special_dash] = "dash\n"
+            special_quote: str | None = None
+            if os.name != "nt":
+                special_quote = '"quoted"-fixture.txt'
+                locked_files[special_quote] = "quoted\n"
+
+            total_arg_bytes = sum(len(k.encode("utf-8")) + 1 for k in locked_files)
+            self.assertGreater(total_arg_bytes, 40_000)
+
+            red = commit_files(repo, locked_files, "test: lock large golden fixture batch")
+            commit_files(repo, {"src/app.py": "x = 2\n"}, "feat: implement")
+
+            p_clean = run_scope(
+                repo, "--worktree", "--guard", "skip", "--locked-from", red, "--json"
+            )
+            self.assertEqual(p_clean.returncode, 0, p_clean.stdout + p_clean.stderr)
+            d_clean = json.loads(p_clean.stdout)
+            self.assertEqual(d_clean["status"], "FACTS_ONLY")
+            self.assertEqual(d_clean["counts"]["locked_files"], len(locked_files))
+
+            # Tamper via --assume-unchanged on regular, UTF-8, and (on POSIX) leading-quote paths
+            tampered_targets = [
+                (
+                    "tests/golden_fixtures/batch_05/"
+                    "cmdline_pressure_padding_segment_for_windows_limit/"
+                    "fixture_case_0349_contract_payload.txt"
+                ),
+                special_utf8,
+            ]
+            if special_quote is not None:
+                tampered_targets.append(special_quote)
+            for rel in tampered_targets:
+                run_git(repo, "update-index", "--assume-unchanged", "--", rel)
+                (repo / rel).write_text("tampered\n", encoding="utf-8")
+
+            p_tamper = run_scope(
+                repo, "--worktree", "--guard", "skip", "--locked-from", red, "--json"
+            )
+            self.assertEqual(p_tamper.returncode, 2, p_tamper.stdout + p_tamper.stderr)
+            mod_files = {
+                f["file"]
+                for f in json.loads(p_tamper.stdout)["red_flags"]
+                if f["type"] == "LOCKED_TEST_MODIFIED"
+            }
+            self.assertEqual(mod_files, set(tampered_targets))
+
+    def test_hash_worktree_files_fails_closed_on_git_error_or_oid_mismatch(self) -> None:
+        """Fail closed (RuntimeError) instead of silently skipping tamper verification."""
+        calls: list[tuple[list[str], bytes | None]] = []
+
+        def failing_git(repo: Path, args: list[str], *, input_bytes: bytes | None = None) -> object:
+            calls.append((args, input_bytes))
+            return SimpleNamespace(returncode=128, stdout="", stderr="fatal: cannot open file")
+
+        with self.assertRaises(RuntimeError) as ctx_err:
+            locked_tests._hash_worktree_files(Path("."), ["tests/a.py"], failing_git)
+        self.assertIn("Next:", str(ctx_err.exception))
+        self.assertEqual(calls[0][0], ["hash-object", "--stdin-paths"])
+
+        def truncated_git(repo: Path, args: list[str], *, input_bytes: bytes | None = None) -> object:
+            return SimpleNamespace(returncode=0, stdout="a" * 40 + "\n", stderr="")
+
+        with self.assertRaises(RuntimeError) as ctx_len:
+            locked_tests._hash_worktree_files(Path("."), ["tests/a.py", "tests/b.py"], truncated_git)
+        self.assertIn("Next:", str(ctx_len.exception))
 
 
 if __name__ == "__main__":

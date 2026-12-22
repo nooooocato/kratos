@@ -9,8 +9,18 @@ exact Git blob/file identity (immune to `--test-glob` narrowing, `--ignore-glob`
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from pathlib import Path
+from typing import Protocol
+
+
+class GitRunner(Protocol):
+    def __call__(
+        self,
+        repo: Path,
+        args: list[str],
+        *,
+        input_bytes: bytes | None = None,
+    ) -> object: ...
 
 STATUS_VERBS = {
     "M": "modified",
@@ -49,7 +59,7 @@ def _parse_numstat_z(stdout: str) -> dict[str, tuple[int, int, bool]]:
 def _read_tree_entries(
     repo: Path,
     commit_sha: str,
-    run_git: Callable[[Path, list[str]], object],
+    run_git: GitRunner,
 ) -> dict[str, tuple[str, str]]:
     """Return {rel: (mode, oid)} for all entries at `commit_sha`."""
     proc = run_git(repo, ["ls-tree", "-r", "-z", commit_sha])
@@ -66,21 +76,64 @@ def _read_tree_entries(
     return out
 
 
+def _needs_argv_hash_fallback(rel: str) -> bool:
+    """Paths starting with `"` or containing CR/LF cannot pass raw lines to `--stdin-paths`."""
+    return rel.startswith('"') or "\n" in rel or "\r" in rel
+
+
 def _hash_worktree_files(
     repo: Path,
     rels: list[str],
-    run_git: Callable[[Path, list[str]], object],
+    run_git: GitRunner,
 ) -> dict[str, str]:
     """Compute Git blob OIDs of on-disk files (respects autocrlf, bypasses --assume-unchanged)."""
     if not rels:
         return {}
-    proc = run_git(repo, ["hash-object", "--", *rels])
-    if proc.returncode != 0:
-        return {}
-    oids = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
-    if len(oids) != len(rels):
-        return {}
-    return dict(zip(rels, oids))
+
+    oids_by_rel: dict[str, str] = {}
+    stdin_rels: list[str] = []
+    argv_rels: list[str] = []
+    for rel in rels:
+        if _needs_argv_hash_fallback(rel):
+            argv_rels.append(rel)
+        else:
+            stdin_rels.append(rel)
+
+    if stdin_rels:
+        payload = ("\n".join(stdin_rels) + "\n").encode("utf-8")
+        proc = run_git(repo, ["hash-object", "--stdin-paths"], input_bytes=payload)
+        if proc.returncode != 0:
+            detail = proc.stderr.strip() or f"exit {proc.returncode}"
+            raise RuntimeError(
+                f"git hash-object --stdin-paths failed: {detail}. "
+                "Next: verify locked files are readable on disk and retry."
+            )
+        oids = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+        if len(oids) != len(stdin_rels):
+            raise RuntimeError(
+                f"git hash-object --stdin-paths returned {len(oids)} OID(s) for "
+                f"{len(stdin_rels)} file(s). "
+                "Next: inspect worktree paths for unreadable files or concurrent modifications."
+            )
+        oids_by_rel.update(zip(stdin_rels, oids))
+
+    for rel in argv_rels:
+        proc = run_git(repo, ["hash-object", "--", rel])
+        if proc.returncode != 0:
+            detail = proc.stderr.strip() or f"exit {proc.returncode}"
+            raise RuntimeError(
+                f"git hash-object failed for '{rel}': {detail}. "
+                "Next: verify the locked file is readable on disk and retry."
+            )
+        oids = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+        if len(oids) != 1:
+            raise RuntimeError(
+                f"git hash-object returned {len(oids)} OID(s) for '{rel}'. "
+                "Next: inspect the locked worktree path and retry."
+            )
+        oids_by_rel[rel] = oids[0]
+
+    return oids_by_rel
 
 
 def _collect_diff_changes(
@@ -88,7 +141,7 @@ def _collect_diff_changes(
     lock_sha: str,
     diff_args: list[str],
     locked_files_set: set[str],
-    run_git: Callable[[Path, list[str]], object],
+    run_git: GitRunner,
 ) -> dict[str, tuple[str, str]]:
     """Return {rel: (status_char, stat_str)} for locked files changed in the given git diff."""
     raw_proc = run_git(
@@ -127,7 +180,7 @@ def audit_locked_commits(
     locked_refs: list[str],
     head_sha: str,
     worktree: bool,
-    run_git: Callable[[Path, list[str]], object],
+    run_git: GitRunner,
 ) -> tuple[list[str], list[dict], list[dict], int]:
     """Audit `--locked-from` commits and return (resolved_short_shas, checks, red_flags, total_locked)."""
     resolved_short: list[str] = []

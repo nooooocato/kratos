@@ -1,5 +1,6 @@
 # Kratos 使用指南
 
+[![CI](https://github.com/nooooocato/kratos/actions/workflows/ci.yml/badge.svg)](https://github.com/nooooocato/kratos/actions/workflows/ci.yml)
 [![License: MITNC-1.0](https://img.shields.io/badge/License-MITNC--1.0-red.svg)](./LICENSE)
 
 > **核心哲学**：硬铁轨靠外部裁判锁死，软品味靠人话对齐；仓内极薄微内核可裸机迁移，仓外特种兵按需调度。

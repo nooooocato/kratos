@@ -165,7 +165,7 @@ def count_assertions(lines: list[str], matchers: list[Matcher]) -> int:
     return total
 
 
-def run_git(repo: Path, args: list[str]) -> GitResult:
+def run_git(repo: Path, args: list[str], *, input_bytes: bytes | None = None) -> GitResult:
     try:
         proc = subprocess.run(
             [
@@ -178,6 +178,7 @@ def run_git(repo: Path, args: list[str]) -> GitResult:
                 str(repo),
                 *args,
             ],
+            input=input_bytes,
             capture_output=True,
             timeout=20,
             check=False,
