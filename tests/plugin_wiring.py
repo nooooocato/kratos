@@ -31,7 +31,6 @@ CROSS_FILE_TAGS: frozenset[str] = frozenset(
         "[DEGRADED: same-session red tests]",
         "[DEGRADED: same-session review]",
         "[DEGRADED]",
-        "[partial-pass: unresolved]",
         "[Live]",
         "[Horizon]",
         "[Verified]",

@@ -397,3 +397,45 @@ def audit_locked_commits(
         )
 
     return resolved_short, checks, red_flags, total_locked
+
+
+def collect_locked_files(
+    repo: Path,
+    locked_refs: list[str],
+    run_git: GitRunner,
+) -> set[str]:
+    """Return the union of all non-deleted repo-relative files locked by `locked_refs`."""
+    files: set[str] = set()
+    seen: set[str] = set()
+    for raw_ref in locked_refs:
+        if not raw_ref or not raw_ref.strip():
+            continue
+        r_proc = run_git(repo, ["rev-parse", "--verify", f"{raw_ref}^{{commit}}"])
+        if r_proc.returncode != 0:
+            raise RuntimeError(
+                f"invalid or unreachable locked commit '{raw_ref}'. "
+                "Next: verify commit SHA with `git rev-parse --verify <rev>`."
+            )
+        lock_sha = r_proc.stdout.strip()
+        if lock_sha in seen:
+            continue
+        seen.add(lock_sha)
+        dt_proc = run_git(
+            repo,
+            [
+                "diff-tree",
+                "--no-commit-id",
+                "--name-status",
+                "--no-renames",
+                "-r",
+                "--root",
+                "-z",
+                lock_sha,
+            ],
+        )
+        if dt_proc.returncode != 0:
+            raise RuntimeError(f"git diff-tree failed for {lock_sha[:12]}: {dt_proc.stderr.strip()}")
+        for status, raw_path in _parse_nul_pairs(dt_proc.stdout):
+            if not status.startswith("D") and raw_path:
+                files.add(raw_path.replace("\\", "/"))
+    return files
