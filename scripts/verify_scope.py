@@ -10,6 +10,7 @@ prefix `re:` for regex):
   - `--guard <pat>`          Flag forbidden added tokens such as skips/stubs (exit 2)
   - `--assert <pat>`         Check net assertion drops in `--test-glob` files, incl. deleted tests (exit 2)
   - `--locked-from <sha>`    Audit exact blob identity of files locked in a red-test commit (exit 2 on any edit)
+  - `--locks-from-plan <p>`  Discover `[red_lock: <sha>]` anchors read-only from `plan.md` (repeatable)
   - `--ignore-glob <glob>`   Exclude generated/lock/trivial paths from scope lists (repeatable)
 
 Exit codes:
@@ -24,6 +25,7 @@ import argparse
 from collections import Counter
 import fnmatch
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -42,6 +44,9 @@ from protocol_gates import (
 EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 COMMENT_LINE_RE = re.compile(r"^\s*(?://|--|/\*|\*(?:\s|$)|<!--|#(?!\[))")
+_INLINE_OR_COMMENT_RE = re.compile(r"(`+)[^\n`]*?\1|<!--.*?-->", re.DOTALL)
+PLAN_RED_LOCK_RE = re.compile(r"\[red_lock\s*:\s*([^\]\n]*)\]", re.IGNORECASE)
+HEX_SHA_RE = re.compile(r"^[0-9a-fA-F]{7,40}$")
 DIFF_BASE_ARGS = [
     "diff",
     "--no-color",
@@ -165,6 +170,22 @@ def count_assertions(lines: list[str], matchers: list[Matcher]) -> int:
     return total
 
 
+_GIT_ENV_STRIP = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    }
+)
+
+
+def _clean_git_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if k not in _GIT_ENV_STRIP}
+
+
 def run_git(repo: Path, args: list[str], *, input_bytes: bytes | None = None) -> GitResult:
     try:
         proc = subprocess.run(
@@ -180,6 +201,7 @@ def run_git(repo: Path, args: list[str], *, input_bytes: bytes | None = None) ->
             ],
             input=input_bytes,
             capture_output=True,
+            env=_clean_git_env(),
             timeout=20,
             check=False,
         )
@@ -206,6 +228,7 @@ def count_lines_from_commit(repo: Path, head_sha: str, rels: list[str]) -> dict[
             ["git", "-c", "core.quotepath=false", "-C", str(repo), "cat-file", "--batch"],
             input=payload,
             capture_output=True,
+            env=_clean_git_env(),
             timeout=20,
             check=False,
         )
@@ -350,6 +373,7 @@ def _is_plain_text_blob(repo: Path, sha: str, rel: str, *, worktree: bool = Fals
             bp = subprocess.run(
                 ["git", "-c", "core.quotepath=false", "-C", str(repo), "show", f"{sha}:{rel}"],
                 capture_output=True,
+                env=_clean_git_env(),
                 timeout=15,
                 check=False,
             )
@@ -358,6 +382,164 @@ def _is_plain_text_blob(repo: Path, sha: str, rel: str, *, worktree: bool = Fals
         except (FileNotFoundError, subprocess.TimeoutExpired):
             return False
     return sample is not None and b"\x00" not in sample
+
+
+def _strip_fences_and_comments(text: str) -> str:
+    """Strip CommonMark fenced code blocks and bare HTML comments while keeping inline code spans."""
+    out: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    for line in text.splitlines(keepends=True):
+        stripped = line.lstrip(" \t")
+        if fence_char is None:
+            m = re.match(r"^(`{3,})(?!.*`)|^(~{3,})", stripped)
+            if m:
+                tok = m.group(1) or m.group(2)
+                fence_char = tok[0]
+                fence_len = len(tok)
+                continue
+            out.append(line)
+        else:
+            if re.match(rf"^{re.escape(fence_char)}{{{fence_len},}}[ \t]*\r?\n?$", stripped):
+                fence_char = None
+                fence_len = 0
+    joined = "".join(out)
+    return _INLINE_OR_COMMENT_RE.sub(lambda m: m.group(0) if m.group(1) else "", joined)
+
+
+def parse_plan_red_locks(text: str) -> tuple[list[str], list[str]]:
+    """Extract `(valid_hex_shas, malformed_tokens)` from `[red_lock: ...]` anchors in plan Markdown."""
+    cleaned = _strip_fences_and_comments(text)
+    valid: list[str] = []
+    seen: set[str] = set()
+    malformed: list[str] = []
+    for m in PLAN_RED_LOCK_RE.finditer(cleaned):
+        raw_val = m.group(1).strip()
+        if raw_val.startswith("<") and raw_val.endswith(">"):
+            continue  # Template placeholder like `<7-char-sha>`
+        if HEX_SHA_RE.match(raw_val):
+            low = raw_val.lower()
+            if low not in seen:
+                seen.add(low)
+                valid.append(low)
+        else:
+            malformed.append(m.group(0))
+    return valid, malformed
+
+
+def _sha_present_in(target: str, pool: list[str]) -> bool:
+    t = target.lower()
+    return any(p.startswith(t) or t.startswith(p) for p in pool)
+
+
+def _git_show_case_tolerant(repo: Path, rev: str, rel_posix: str) -> tuple[str | None, str]:
+    """Read `rev:rel_posix`, falling back to case-insensitive tree match (e.g. Windows plan.md -> PLAN.md)."""
+    p = run_git(repo, ["show", f"{rev}:{rel_posix}"])
+    if p.returncode == 0:
+        return p.stdout, rel_posix
+    ls = run_git(repo, ["ls-tree", "-r", "--name-only", rev])
+    if ls.returncode == 0:
+        target_low = rel_posix.lower()
+        for entry in split_lf_lines(ls.stdout):
+            norm = entry.replace("\\", "/")
+            if norm.lower() == target_low:
+                p2 = run_git(repo, ["show", f"{rev}:{norm}"])
+                if p2.returncode == 0:
+                    return p2.stdout, norm
+    return None, rel_posix
+
+
+def _resolve_plan_locks(
+    repo: Path,
+    base_sha: str,
+    head_sha: str,
+    worktree: bool,
+    plan_paths: list[str],
+) -> tuple[list[str], list[str], list[dict]]:
+    """Read `[red_lock: <sha>]` from plan files and flag malformed or removed lock anchors."""
+    import os as _os
+
+    repo_res = repo.resolve()
+    plan_labels: list[str] = []
+    discovered: list[str] = []
+    flags: list[dict] = []
+
+    for raw_p in plan_paths:
+        if not raw_p.strip():
+            raise RuntimeError(
+                "empty path in --locks-from-plan. Next: pass a path to plan.md."
+            )
+        p = Path(raw_p)
+        if p.is_absolute():
+            abs_p = p.resolve()
+            in_repo = abs_p.is_relative_to(repo_res)
+            rel_posix = abs_p.relative_to(repo_res).as_posix() if in_repo else str(abs_p)
+        else:
+            norm_rel = Path(_os.path.normpath(raw_p)).as_posix().lstrip("./")
+            abs_p = (repo_res / norm_rel).resolve()
+            in_repo = abs_p.is_relative_to(repo_res)
+            rel_posix = norm_rel if in_repo else str(abs_p)
+        plan_labels.append(rel_posix)
+
+        base_text: str | None = None
+        if in_repo and base_sha != EMPTY_TREE_SHA:
+            base_text, _ = _git_show_case_tolerant(repo, base_sha, rel_posix)
+
+        head_text: str | None = None
+        if worktree or not in_repo:
+            if abs_p.is_file():
+                try:
+                    head_text = abs_p.read_text(encoding="utf-8", errors="replace")
+                except OSError as exc:
+                    raise RuntimeError(f"failed reading --locks-from-plan '{raw_p}': {exc}") from exc
+        else:
+            head_text, _ = _git_show_case_tolerant(repo, head_sha, rel_posix)
+
+        if head_text is None:
+            if base_text is not None:
+                # Plan file existed at base_sha and was deleted in head/worktree: audit removed locks!
+                head_text = ""
+            else:
+                raise RuntimeError(
+                    f"plan file not found for --locks-from-plan '{raw_p}'. "
+                    "Next: pass a valid repo-relative or absolute path to plan.md."
+                )
+
+        head_shas, malformed = parse_plan_red_locks(head_text)
+        for bad in malformed:
+            flags.append(
+                {
+                    "type": "MALFORMED_LOCK_ANCHOR",
+                    "file": rel_posix,
+                    "line": None,
+                    "detail": f"`{rel_posix}` contains malformed red-lock anchor `{bad}` (expected 7–40 hex SHA)",
+                }
+            )
+        for sha in head_shas:
+            if not _sha_present_in(sha, discovered):
+                discovered.append(sha)
+
+        if base_text is not None:
+            base_shas, _ = parse_plan_red_locks(base_text)
+            for b_sha in base_shas:
+                if not _sha_present_in(b_sha, head_shas):
+                    flags.append(
+                        {
+                            "type": "LOCK_ANCHOR_REMOVED",
+                            "file": rel_posix,
+                            "line": None,
+                            "detail": (
+                                f"`{rel_posix}` removed `[red_lock: {b_sha}]` since `{base_sha[:12]}`; "
+                                "verify `[TEST_DISPUTE]` or rollback before Pass"
+                            ),
+                        }
+                    )
+                    target_rev = "HEAD" if worktree else head_sha
+                    anc = run_git(repo, ["merge-base", "--is-ancestor", b_sha, target_rev])
+                    if anc.returncode == 0 and not _sha_present_in(b_sha, discovered):
+                        discovered.append(b_sha)
+
+    return plan_labels, discovered, flags
 
 
 def analyze(
@@ -374,6 +556,7 @@ def analyze(
     max_lines: int,
     no_hints: bool,
     no_fail: bool,
+    locks_from_plan: list[str] | None = None,
 ) -> dict:
     diff_range = [base_sha] if worktree else [f"{base_sha}..{head_sha}"]
 
@@ -581,6 +764,7 @@ def analyze(
                     )
 
     flagged_binary_tests: set[str] = set()
+    audited_text_test_files = 0
     if assert_matchers and test_files:
         for tf in test_files:
             if numstat.get(tf, (0, 0, False))[2]:
@@ -598,8 +782,12 @@ def analyze(
                         }
                     )
                 continue
-            add_a = count_assertions([txt for _, txt in added_by_file.get(tf, [])], assert_matchers)
-            rem_a = count_assertions(removed_by_file.get(tf, []), assert_matchers)
+            added_lines = [txt for _, txt in added_by_file.get(tf, [])]
+            removed_lines = removed_by_file.get(tf, [])
+            if added_lines or removed_lines:
+                audited_text_test_files += 1
+            add_a = count_assertions(added_lines, assert_matchers)
+            rem_a = count_assertions(removed_lines, assert_matchers)
             if rem_a > add_a:
                 red_flags.append(
                     {
@@ -692,9 +880,23 @@ def analyze(
     head_gates = parse_protocol_gates(head_proto) if head_proto is not None else None
     red_flags.extend(diff_protocol_gates(base_gates, head_gates))
 
+    plan_labels, plan_lock_shas, plan_lock_flags = _resolve_plan_locks(
+        repo=repo,
+        base_sha=base_sha,
+        head_sha=head_sha,
+        worktree=worktree,
+        plan_paths=locks_from_plan or [],
+    )
+    red_flags.extend(plan_lock_flags)
+
+    merged_lock_refs: list[str] = []
+    for ref in [*locked_from_refs, *plan_lock_shas]:
+        if ref and ref not in merged_lock_refs:
+            merged_lock_refs.append(ref)
+
     locked_short, locked_checks, locked_flags, total_locked_files = audit_locked_commits(
         repo=repo,
-        locked_refs=locked_from_refs,
+        locked_refs=merged_lock_refs,
         head_sha=head_sha,
         worktree=worktree,
         run_git=run_git,
@@ -702,9 +904,14 @@ def analyze(
     red_flags.extend(locked_flags)
 
     has_scanned = bool(status_by_file)
-    active_audit_probes = (bool(guard_matchers) and has_scanned) or (
-        bool(assert_matchers) and bool(test_files)
+    assert_probe_unsatisfied = bool(assert_matchers) and audited_text_test_files == 0
+    active_audit_probes = not assert_probe_unsatisfied and (
+        (bool(guard_matchers) and has_scanned) or (bool(assert_matchers) and audited_text_test_files > 0)
     )
+    if assert_probe_unsatisfied and test_files and not no_hints:
+        hints.append(
+            "`--test-glob` only matched binary or zero-line-diff file(s); `--assert` audited 0 text test lines (NOT CLEAN)."
+        )
     if red_flags:
         status = "ATTENTION"
     elif not active_audit_probes:
@@ -724,6 +931,7 @@ def analyze(
             "guard": [m.raw for m in guard_matchers],
             "assert": [m.raw for m in assert_matchers],
             "locked_from": locked_short,
+            "locks_from_plan": plan_labels,
             "max_lines": max_lines,
             "no_fail": no_fail,
             "worktree": worktree,
@@ -791,9 +999,16 @@ def render_text(report: dict, top_n: int = 15) -> str:
         if len(report["red_flags"]) > top_n:
             lines.append(f"  - ... +{len(report['red_flags']) - top_n} more (use `--json`)")
     elif report["status"] == "FACTS_ONLY":
-        lines.append(
-            "- **STATUS: FACTS_ONLY (exit 0 — no --guard or (--assert + --test-glob) probes active; NOT a clean audit)**"
-        )
+        if p["assert"] and (
+            c["tests"] == 0 or any("audited 0 text test lines" in h for h in report["hints"])
+        ):
+            lines.append(
+                "- **STATUS: FACTS_ONLY (exit 0 — `--assert` audited 0 text test lines; NOT a clean audit)**"
+            )
+        else:
+            lines.append(
+                "- **STATUS: FACTS_ONLY (exit 0 — no --guard or (--assert + --test-glob) probes active; NOT a clean audit)**"
+            )
     else:
         lines.append("- **STATUS: CLEAN (exit 0 — active probes reported no guard hits or assertion drops)**")
 
@@ -907,6 +1122,13 @@ def main() -> int:
         default=[],
         help="Red-test lock commit SHA/ref (repeatable); any byte edit/deletion to its locked files triggers exit 2",
     )
+    ap.add_argument(
+        "--locks-from-plan",
+        dest="locks_from_plan",
+        action="append",
+        default=[],
+        help="Read-only discover `[red_lock: <sha>]` anchors from plan.md (repeatable); flags removed/malformed locks",
+    )
     ap.add_argument("--max-lines", type=int, default=800, help="Oversized file threshold (0 disables; default: 800)")
     ap.add_argument("--top", type=int, default=15, help="Max items per section in text mode (default: 15)")
     ap.add_argument("--no-hints", action="store_true", help="Suppress guidance hints when probes are omitted")
@@ -939,6 +1161,7 @@ def main() -> int:
             max_lines=args.max_lines,
             no_hints=args.no_hints,
             no_fail=args.no_fail,
+            locks_from_plan=args.locks_from_plan,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"[verify_scope] error: {exc}", file=sys.stderr)

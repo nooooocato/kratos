@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,21 +14,27 @@ import unittest
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "drift_radar.py"
 
 
+def _clean_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def init_repo(repo: Path) -> None:
+    env = _clean_env()
     for args in [
         ("init",),
         ("config", "user.email", "test@kratos.local"),
         ("config", "user.name", "Kratos Test"),
     ]:
-        subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True)
+        subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=env, check=True)
 
 
 def commit_file(repo: Path, rel: str, content: str, msg: str = "update") -> None:
+    env = _clean_env()
     p = repo / rel
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(content, encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], capture_output=True, check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", msg], capture_output=True, check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "-A"], capture_output=True, env=env, check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", msg], capture_output=True, env=env, check=True)
 
 
 def run_radar(repo: Path, *extra: str) -> subprocess.CompletedProcess[str]:
@@ -272,6 +279,167 @@ class DriftRadarBacklogTests(unittest.TestCase):
             )
             self.assertEqual(data["backlog"]["actual_count"], 2)
             self.assertFalse(data["backlog"]["count_drift"])
+
+    def test_backlog_cap_only_header_avoids_count_drift_and_enforces_cap(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            content = (
+                "# Actionable Backlog (`cap: 5`)\n\n"
+                "| 优先级 | 待办事项 | 来源 |\n"
+                "| :--- | :--- | :--- |\n"
+                + "".join(f"| P1 | 项 {i} | a.py:{i} |\n" for i in range(1, 5))
+            )
+            commit_file(repo, "kratos/BACKLOG.md", content, "cap-only backlog")
+            proc = run_radar(repo, "--json")
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            bl = json.loads(proc.stdout)["backlog"]
+            self.assertEqual(bl["cap"], 5)
+            self.assertEqual(bl["actual_count"], 4)
+            self.assertIsNone(bl["header_count"])
+            self.assertFalse(bl["count_drift"])
+            self.assertEqual(bl["status"], "NEAR_CAP")
+
+    def test_batched_stale_knowledge_handles_merges_and_reports_total_truncation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            commit_file(repo, "src/core.py", "v = 1\n", "init src")
+            # Create a side branch modifying src/core.py BEFORE cards are committed
+            env = _clean_env()
+            subprocess.run(["git", "-C", str(repo), "checkout", "-b", "feature"], capture_output=True, env=env, check=True)
+            commit_file(repo, "src/core.py", "v = 2\n", "feature edit core")
+            subprocess.run(["git", "-C", str(repo), "checkout", "-"], capture_output=True, env=env, check=True)
+
+            # Commit 8 cards anchored to src/core.py (including z_payment_critical.md)
+            for name in ["a1", "a2", "a3", "a4", "a5", "b1", "c1", "z_payment_critical"]:
+                p = repo / "kratos" / "knowledge" / f"{name}.md"
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(f"---\nanchors: [src/core.py]\n---\n# {name}\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], capture_output=True, env=env, check=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "add 8 cards"], capture_output=True, env=env, check=True)
+
+            # Merge feature branch AFTER cards -> merge commit changes src/core.py relative to card SHA
+            subprocess.run(
+                ["git", "-C", str(repo), "merge", "--no-ff", "feature", "-m", "merge feature"],
+                capture_output=True,
+                env=env,
+                check=True,
+            )
+
+            jproc = run_radar(repo, "--json")
+            self.assertEqual(jproc.returncode, 0, jproc.stderr)
+            stale = json.loads(jproc.stdout)["stale_knowledge"]
+            self.assertEqual(len(stale), 8)
+            self.assertTrue(any(s["card"].endswith("z_payment_critical.md") for s in stale))
+
+            tproc = run_radar(repo)
+            self.assertEqual(tproc.returncode, 0, tproc.stderr)
+            self.assertIn("8 total", tproc.stdout)
+            self.assertIn("+3 more", tproc.stdout)
+
+    def test_multi_author_hotspot_uses_sublinear_scaling_not_blind_10x_authors(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            # Create 10 quiet baseline files so median_touches == 1
+            for i in range(10):
+                commit_file(repo, f"src/quiet_{i}.py", f"x = {i}\n", f"quiet {i}")
+
+            # 5 distinct authors thrashing src/hot.py 25 times total (5x each, +15/-15 each)
+            for idx in range(25):
+                author_id = idx % 5
+                body = "\n".join(f"line_{j} = {idx}" for j in range(15)) + "\n"
+                p = repo / "src" / "hot.py"
+                p.write_text(body, encoding="utf-8")
+                subprocess.run(["git", "-C", str(repo), "add", "-A"], capture_output=True, env=_clean_env(), check=True)
+                subprocess.run(
+                    [
+                        "git",
+                        "-C",
+                        str(repo),
+                        "-c",
+                        f"user.name=Dev{author_id}",
+                        "-c",
+                        f"user.email=dev{author_id}@kratos.local",
+                        "commit",
+                        "-m",
+                        f"thrash {idx}",
+                    ],
+                    capture_output=True,
+                    env=_clean_env(),
+                    check=True,
+                )
+
+            proc = run_radar(repo, "--json")
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["authors"], 6)
+            self.assertTrue(
+                any(o["type"] == "HOTSPOT_CHURN_OUTLIER" and "src/hot.py" in o["detail"] for o in data["outliers"]),
+                data["outliers"],
+            )
+
+    def test_redteam_dot_slash_anchor_merge_updated_card_and_backlog_date_or_second_table(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            commit_file(repo, "src/auth.py", "v = 1\n", "init auth")
+            commit_file(
+                repo,
+                "kratos/knowledge/auth.md",
+                "---\nanchors: [./src/auth.py]\n---\n# Auth\n",
+                "add dot-slash anchor card",
+            )
+            # Modify anchored file -> ./src/auth.py must still flag stale
+            commit_file(repo, "src/auth.py", "v = 2\n", "edit auth")
+            p1 = run_radar(repo, "--json")
+            self.assertEqual(p1.returncode, 0, p1.stderr)
+            self.assertTrue(
+                any(s["card"].endswith("auth.md") for s in json.loads(p1.stdout)["stale_knowledge"])
+            )
+
+            # Update card + code together on side branch and merge into main -> card must NOT be false stale
+            env = _clean_env()
+            subprocess.run(["git", "-C", str(repo), "checkout", "-b", "sync-card"], capture_output=True, env=env, check=True)
+            commit_file(repo, "src/auth.py", "v = 3\n", "auth v3")
+            commit_file(
+                repo,
+                "kratos/knowledge/auth.md",
+                "---\nanchors: [./src/auth.py]\n---\n# Auth v3\n",
+                "sync card v3",
+            )
+            subprocess.run(["git", "-C", str(repo), "checkout", "-"], capture_output=True, env=env, check=True)
+            subprocess.run(
+                ["git", "-C", str(repo), "merge", "--no-ff", "sync-card", "-m", "merge synced card"],
+                capture_output=True,
+                env=env,
+                check=True,
+            )
+            p2 = run_radar(repo, "--json")
+            self.assertEqual(p2.returncode, 0, p2.stderr)
+            self.assertEqual(json.loads(p2.stdout)["stale_knowledge"], [])
+
+            # Backlog heading with date (2026/12) + (`cap: 30`) and trailing ## Archive table
+            bl_text = (
+                "# Actionable Backlog (2026/12) (`cap: 30`)\n\n"
+                "| 优先级 | 待办事项 | 来源 |\n"
+                "| :--- | :--- | :--- |\n"
+                "| P1 | active 1 | a.py:1 |\n"
+                "| P1 | active 2 | b.py:2 |\n\n"
+                "## Archive\n"
+                "| 优先级 | 旧项 | 来源 |\n"
+                "| :--- | :--- | :--- |\n"
+                "| P2 | archived 1 | old.py:1 |\n"
+            )
+            commit_file(repo, "kratos/BACKLOG.md", bl_text, "date heading + archive table")
+            p3 = run_radar(repo, "--json")
+            self.assertEqual(p3.returncode, 0, p3.stderr)
+            bl = json.loads(p3.stdout)["backlog"]
+            self.assertEqual(bl["cap"], 30)
+            self.assertEqual(bl["actual_count"], 2)
+            self.assertIsNone(bl["header_count"])
+            self.assertFalse(bl["count_drift"])
 
 
 if __name__ == "__main__":

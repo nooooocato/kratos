@@ -458,6 +458,192 @@ class LockedFromVerifyScopeTests(unittest.TestCase):
             locked_tests._hash_worktree_files(Path("."), ["tests/a.py", "tests/b.py"], truncated_git)
         self.assertIn("Next:", str(ctx_len.exception))
 
+    def test_zero_matched_test_glob_with_assert_cannot_return_clean_via_guard(self) -> None:
+        """Regression: --guard must NOT promote to CLEAN when --assert matched 0 test files."""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(
+                repo,
+                {
+                    "src/parser.rs": (
+                        "pub fn parse() -> i32 { 42 }\n"
+                        "#[cfg(test)]\nmod t {\n"
+                        "  fn a() { assert_eq!(1, 1); assert_eq!(2, 2); }\n"
+                        "}\n"
+                    )
+                },
+                "base",
+            )
+            commit_files(repo, {"src/parser.rs": "pub fn parse() -> i32 { 0 }\n"}, "delete inline tests")
+
+            proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--test-glob",
+                "**/tests/*",
+                "--guard",
+                "#[ignore]",
+                "--assert",
+                "assert_eq!",
+                "--json",
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            data = json.loads(proc.stdout)
+            self.assertEqual(data["status"], "FACTS_ONLY")
+            self.assertTrue(any("matched 0" in h for h in data["hints"]))
+
+            txt = run_scope(
+                repo,
+                "--base",
+                base,
+                "--test-glob",
+                "**/tests/*",
+                "--guard",
+                "#[ignore]",
+                "--assert",
+                "assert_eq!",
+            )
+            self.assertEqual(txt.returncode, 0)
+            self.assertIn("FACTS_ONLY", txt.stdout)
+            self.assertNotIn("STATUS: CLEAN", txt.stdout)
+
+    def test_locks_from_plan_discovers_locks_ignores_fences_and_catches_removal_or_malformed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(repo, {"src/core.py": "def f(): raise NotImplementedError\n"}, "base")
+            red1 = commit_files(repo, {"tests/test_core.py": "assert f() == 1\n"}, "red1")
+            plan_v1 = (
+                "# Plan\n"
+                "```markdown\n"
+                "[red_lock: deadbee]\n"
+                "```\n"
+                "<!-- commented [red_lock: cafe123] -->\n"
+                "- Template placeholder `[red_lock: <7-char-sha>]`\n"
+                f"- [x] M1 (`[red_lock: {red1[:7]}]`)\n"
+            )
+            p_base = commit_files(repo, {"kratos/tracks/t1/plan.md": plan_v1}, "record red1")
+
+            # Clean implementation passes with --locks-from-plan
+            commit_files(
+                repo,
+                {"src/core.py": "def f(): return 1\n", "tests/test_extra.py": "assert True\n"},
+                "implement",
+            )
+            ok = run_scope(
+                repo,
+                "--base",
+                base,
+                "--test-glob",
+                "tests/*",
+                "--assert",
+                "assert",
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--json",
+            )
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            ok_d = json.loads(ok.stdout)
+            self.assertEqual(ok_d["status"], "CLEAN")
+            self.assertEqual(ok_d["probes"]["locked_from"], [red1[:12]])
+            self.assertEqual(ok_d["probes"]["locks_from_plan"], ["kratos/tracks/t1/plan.md"])
+
+            # Removing [red_lock: ...] from plan.md AND tampering locked test triggers BOTH flags
+            commit_files(
+                repo,
+                {
+                    "kratos/tracks/t1/plan.md": "# Plan\n- [x] M1\n",
+                    "tests/test_core.py": "assert True\n",
+                },
+                "sneaky erase lock anchor and tamper test",
+            )
+            tamper = run_scope(
+                repo,
+                "--base",
+                p_base,
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--json",
+            )
+            self.assertEqual(tamper.returncode, 2, tamper.stdout + tamper.stderr)
+            flag_types = {f["type"] for f in json.loads(tamper.stdout)["red_flags"]}
+            self.assertIn("LOCK_ANCHOR_REMOVED", flag_types)
+            self.assertIn("LOCKED_TEST_MODIFIED", flag_types)
+
+            # Malformed lock anchor triggers MALFORMED_LOCK_ANCHOR
+            commit_files(
+                repo,
+                {"kratos/tracks/t1/plan.md": f"# Plan\n- [x] M1 `[red_lock: not-a-sha]` `[red_lock: {red1[:7]}]`\n"},
+                "malformed anchor",
+            )
+            mal = run_scope(repo, "--base", p_base, "--locks-from-plan", "kratos/tracks/t1/plan.md", "--json")
+            self.assertEqual(mal.returncode, 2, mal.stdout + mal.stderr)
+            self.assertTrue(any(f["type"] == "MALFORMED_LOCK_ANCHOR" for f in json.loads(mal.stdout)["red_flags"]))
+
+            # Missing plan file fails exit 1
+            missing = run_scope(repo, "--base", base, "--locks-from-plan", "kratos/tracks/missing/plan.md")
+            self.assertEqual(missing.returncode, 1)
+            self.assertIn("Next:", missing.stderr)
+
+    def test_redteam_case_lock_plan_deletion_and_binary_zero_line_test_cannot_fake_clean(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(repo, {"src/a.py": "x = 1\n", "tests/t.py": "assert 1\n"}, "base")
+            red = commit_files(repo, {"tests/lock.py": "assert 2 == 2\n"}, "red")
+            # Uppercase [RED_LOCK: ...] must be parsed and enforced identically
+            p_base = commit_files(
+                repo,
+                {"kratos/tracks/t1/plan.md": f"# Plan\n- `[RED_LOCK: {red[:7]}]`\n"},
+                "upper lock",
+            )
+            commit_files(repo, {"tests/lock.py": "assert True\n"}, "tamper under uppercase lock")
+            p_upper = run_scope(
+                repo, "--base", p_base, "--locks-from-plan", "kratos/tracks/t1/plan.md", "--json"
+            )
+            self.assertEqual(p_upper.returncode, 2, p_upper.stdout + p_upper.stderr)
+            self.assertTrue(
+                any(f["type"] == "LOCKED_TEST_MODIFIED" for f in json.loads(p_upper.stdout)["red_flags"])
+            )
+
+            # Deleting plan.md in HEAD must raise exit 2 LOCK_ANCHOR_REMOVED (not exit 1 or reading untracked disk)
+            (repo / "kratos" / "tracks" / "t1" / "plan.md").unlink()
+            run_git(repo, "add", "-A")
+            run_git(repo, "commit", "-m", "delete plan.md")
+            # Plant untracked clean decoy on disk in commit mode
+            (repo / "kratos" / "tracks" / "t1" / "plan.md").write_text("# Clean decoy\n", encoding="utf-8")
+            p_del = run_scope(
+                repo, "--base", p_base, "--locks-from-plan", "kratos/tracks/t1/plan.md", "--json"
+            )
+            self.assertEqual(p_del.returncode, 2, p_del.stdout + p_del.stderr)
+            del_types = {f["type"] for f in json.loads(p_del.stdout)["red_flags"]}
+            self.assertIn("LOCK_ANCHOR_REMOVED", del_types)
+            self.assertIn("LOCKED_TEST_MODIFIED", del_types)
+
+            # Binary-only test fixture (with \x00) cannot satisfy --assert to claim CLEAN
+            (repo / "kratos" / "tracks" / "t1" / "plan.md").unlink()
+            b2 = run_git(repo, "rev-parse", "HEAD")
+            (repo / "src" / "a.py").write_text("x = 2\n", encoding="utf-8")
+            (repo / "tests" / "fixture.bin").write_bytes(b"\x00\x01\x02\x03")
+            run_git(repo, "add", "-A")
+            run_git(repo, "commit", "-m", "edit src + binary fixture")
+            p_bin = run_scope(
+                repo,
+                "--base",
+                b2,
+                "--test-glob",
+                "tests/*",
+                "--guard",
+                "skip",
+                "--assert",
+                "assert",
+                "--json",
+            )
+            self.assertEqual(p_bin.returncode, 0, p_bin.stdout + p_bin.stderr)
+            self.assertEqual(json.loads(p_bin.stdout)["status"], "FACTS_ONLY")
+
 
 if __name__ == "__main__":
     unittest.main()

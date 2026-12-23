@@ -21,7 +21,9 @@ from datetime import datetime, timezone
 import fnmatch
 import json
 import math
+import os
 from pathlib import Path
+import posixpath
 import re
 import statistics
 import subprocess
@@ -40,6 +42,7 @@ DEFAULT_WATCH_GLOBS = ("kratos/decisions/ACTIVE.md", "kratos/tracks/*/spec.md")
 DEFAULT_IGNORE_GLOBS = ("*.lock", "*-lock.json", "*-lock.yaml", "*.lockfile", ".work/*")
 ANCHOR_RE = re.compile(r"^\s*anchors\s*:\s*\[([^\]]*)\]", re.IGNORECASE)
 BACKLOG_COUNT_RE = re.compile(r"[\(（]\s*`?(\d+)\s*/\s*(\d+)`?\s*[\)）]")
+BACKLOG_CAP_ONLY_RE = re.compile(r"[\(（]\s*`?(?:cap|上限)\s*[:：]?\s*(\d+)`?\s*[\)）]", re.IGNORECASE)
 FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})")
 TABLE_SEP_RE = re.compile(r"^\|\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?$")
 
@@ -57,7 +60,20 @@ class KratosArgParser(argparse.ArgumentParser):
         raise SystemExit(1)
 
 
+_GIT_ENV_STRIP = frozenset(
+    {
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_COMMON_DIR",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    }
+)
+
+
 def run_git(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
+    clean_env = {k: v for k, v in os.environ.items() if k not in _GIT_ENV_STRIP}
     try:
         return subprocess.run(
             ["git", "-c", "core.quotepath=false", "-C", str(repo), *args],
@@ -65,6 +81,7 @@ def run_git(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=clean_env,
             timeout=15,
             check=False,
         )
@@ -215,11 +232,16 @@ def scan_rejected_decisions(repo: Path) -> list[dict]:
 
 
 def scan_stale_knowledge(repo: Path) -> list[dict]:
-    """Flag knowledge cards whose optional `anchors: [path, ...]` were deleted or changed after the card."""
+    """Flag knowledge cards whose optional `anchors: [path, ...]` were deleted or changed after the card.
+
+    Batches Git calls: 1 `git log` for card SHAs + 1 `git diff --name-only` per unique card SHA
+    (accurate across merge commits and immune to O(cards * anchors) subprocess overhead).
+    """
     kdir = repo / "kratos/knowledge"
     if not kdir.is_dir():
         return []
-    stale: list[dict] = []
+
+    anchored_cards: list[tuple[str, list[str]]] = []
     for card in sorted(kdir.glob("*.md")):
         if card.name.lower() == "index.md":
             continue
@@ -231,27 +253,96 @@ def scan_stale_knowledge(repo: Path) -> list[dict]:
         for ln in head:
             m = ANCHOR_RE.match(ln)
             if m:
-                anchors = [a.strip().strip("'\"`") for a in m.group(1).split(",") if a.strip()]
+                anchors = [a.strip().strip("'\"`").replace("\\", "/") for a in m.group(1).split(",") if a.strip()]
                 break
-        if not anchors:
-            continue
-        card_rel = card.relative_to(repo).as_posix()
-        card_sha_proc = run_git(repo, ["log", "-1", "--format=%H", "--", card_rel])
-        card_sha = card_sha_proc.stdout.strip() if card_sha_proc.returncode == 0 else ""
+        if anchors:
+            anchored_cards.append((card.relative_to(repo).as_posix(), anchors))
 
+    if not anchored_cards:
+        return []
+
+    # Single git log scoped to kratos/knowledge (-m --first-parent handles cards updated in merge commits)
+    card_last_sha: dict[str, str] = {}
+    card_last_ts: dict[str, int] = {}
+    needed_cards = {rel for rel, _ in anchored_cards}
+    log_proc = run_git(
+        repo,
+        [
+            "log",
+            "-m",
+            "--first-parent",
+            "--format=%x1e%H%x1f%at",
+            "--name-only",
+            "--no-renames",
+            "--",
+            "kratos/knowledge",
+        ],
+    )
+    if log_proc.returncode == 0:
+        for block in log_proc.stdout.split("\x1e"):
+            lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+            if not lines:
+                continue
+            hdr = lines[0].split("\x1f", 1)
+            if len(hdr) != 2:
+                continue
+            sha, ts_s = hdr[0], hdr[1]
+            ts_val = int(ts_s) if ts_s.isdigit() else 0
+            for fpath in lines[1:]:
+                norm = fpath.replace("\\", "/")
+                if norm in needed_cards and norm not in card_last_sha:
+                    card_last_sha[norm] = sha
+                    card_last_ts[norm] = ts_val
+            if len(card_last_sha) == len(needed_cards):
+                break
+
+    head_proc = run_git(repo, ["rev-parse", "--verify", "HEAD"])
+    head_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
+
+    # Deduplicate card SHAs and run 1 tree-to-tree `git diff --name-only` per unique SHA
+    changed_since: dict[str, set[str]] = {}
+    unique_shas = {sha for sha in card_last_sha.values() if sha}
+    for sha in unique_shas:
+        if sha == head_sha:
+            changed_since[sha] = set()
+            continue
+        dp = run_git(repo, ["diff", "--name-only", "--no-renames", f"{sha}..HEAD"])
+        if dp.returncode == 0:
+            changed_since[sha] = {
+                ln.strip().replace("\\", "/") for ln in dp.stdout.splitlines() if ln.strip()
+            }
+        else:
+            changed_since[sha] = set()
+
+    stale_ranked: list[tuple[int, int, str, list[str]]] = []
+    for card_rel, anchors in anchored_cards:
+        sha = card_last_sha.get(card_rel, "")
+        changed_files = changed_since.get(sha, set()) if sha else set()
+        changed_cmp = {cf.lower() for cf in changed_files} if os.name == "nt" else changed_files
         reasons: list[str] = []
+        has_deleted = 0
         for anc in anchors:
-            anc_path = repo / anc
+            anc_norm = posixpath.normpath(anc.replace("\\", "/")).lstrip("/")
+            while anc_norm.startswith("./"):
+                anc_norm = anc_norm[2:]
+            anc_norm = anc_norm.rstrip("/")
+            if anc_norm in ("", "."):
+                continue
+            anc_path = repo / anc_norm
+            anc_key = anc_norm.lower() if os.name == "nt" else anc_norm
             if not anc_path.exists():
+                has_deleted = 1
                 reasons.append(f"deleted:{anc}")
-            elif card_sha:
-                cnt_proc = run_git(repo, ["rev-list", "--count", f"{card_sha}..HEAD", "--", anc])
-                cnt = int(cnt_proc.stdout.strip()) if cnt_proc.stdout.strip().isdigit() else 0
-                if cnt > 0:
-                    reasons.append(f"changed({cnt}x):{anc}")
+            elif sha and (
+                anc_key in changed_cmp
+                or any(cf.startswith(f"{anc_key}/") for cf in changed_cmp)
+            ):
+                reasons.append(f"changed:{anc}")
         if reasons:
-            stale.append({"card": card_rel, "reasons": reasons})
-    return stale
+            stale_ranked.append((-has_deleted, -card_last_ts.get(card_rel, 0), card_rel, reasons))
+
+    stale_ranked.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [{"card": rel, "reasons": reasons} for _, _, rel, reasons in stale_ranked]
 
 
 def scan_backlog_status(repo: Path) -> dict | None:
@@ -274,6 +365,8 @@ def scan_backlog_status(repo: Path) -> dict | None:
     in_fence_len = 0
     in_html_comment = False
     in_table_body = False
+    seen_first_table = False
+    stop_counting = False
     actual_count = 0
 
     for ln in lines[start_idx:]:
@@ -296,17 +389,29 @@ def scan_backlog_status(repo: Path) -> dict | None:
             continue  # Preserve in_table_body across standalone comments inside/around tables
         if not found_heading and vs.startswith("#"):
             found_heading = True
-            matches = BACKLOG_COUNT_RE.findall(vs)
-            if matches:
-                header_count = int(matches[-1][0])
-                cap = int(matches[-1][1])
+            count_hits = list(BACKLOG_COUNT_RE.finditer(vs))
+            cap_hits = list(BACKLOG_CAP_ONLY_RE.finditer(vs))
+            last_count = count_hits[-1] if count_hits else None
+            last_cap = cap_hits[-1] if cap_hits else None
+            if last_cap and (last_count is None or last_cap.end() >= last_count.end()):
+                cap = int(last_cap.group(1))
+            elif last_count:
+                header_count = int(last_count.group(1))
+                cap = int(last_count.group(2))
             in_table_body = False
+            continue
+        if vs.startswith("#") and seen_first_table:
+            stop_counting = True
+            in_table_body = False
+            continue
+        if stop_counting:
             continue
         if not vs.startswith("|"):
             in_table_body = False
             continue
         if TABLE_SEP_RE.match(vs):
             in_table_body = True
+            seen_first_table = True
             continue
         if in_table_body and any(ch not in "| \t:-" for ch in vs):
             actual_count += 1
@@ -424,9 +529,10 @@ def analyze(
             "peak_end": fmt_ts(end_ts),
         }
         hotspots.append(entry)
-        # Relative outlier: far above repo median AND meaningful volume scaled by team size
+        # Relative outlier: far above repo median AND meaningful volume with sub-linear team scaling
         author_scale = max(len(authors), 1)
-        if peak7 >= max(10 * author_scale, 12) and ratio >= 6.0 and pingpong >= 0.35 and churn >= 200:
+        min_peak7 = max(12, round(8 * math.sqrt(author_scale)))
+        if peak7 >= min_peak7 and ratio >= 6.0 and pingpong >= 0.35 and churn >= 200:
             hotspot_outliers.append(
                 {
                     "type": "HOTSPOT_CHURN_OUTLIER",
@@ -503,9 +609,14 @@ def render_text(report: dict, top_n: int = 5) -> str:
                 f"  - `{h['file']}` ({h['peak_7d']}x/7d, {h['vs_median']}x median, +{h['added']}/-{h['deleted']}, pingpong={h['pingpong']})"
             )
     if report["stale_knowledge"]:
-        lines.append(f"- Stale knowledge cards (`[Stale?]` — anchored files changed/deleted):")
+        total_stale = len(report["stale_knowledge"])
+        lines.append(
+            f"- Stale knowledge cards (`[Stale?]` — {total_stale} total; anchored files changed/deleted):"
+        )
         for s in report["stale_knowledge"][:top_n]:
             lines.append(f"  - `{s['card']}` -> {', '.join(s['reasons'])}")
+        if total_stale > top_n:
+            lines.append(f"  - ... +{total_stale - top_n} more (use `--json`)")
     if report["rejected_decisions"]:
         lines.append(f"- Archived rejections ({len(report['rejected_decisions'])} — LLM must check semantic bounce-back):")
         for r in report["rejected_decisions"][:10]:
