@@ -30,6 +30,7 @@
      - **中间 Phase 常规冷验**（有 `L0`–`L3` 门禁兜底）：写手最高 `Helium` 时配 `Gemini Helium (XHigh)` 或 `Neon (High)`；写手达 `Neon (High)` 配 `Neon (High/XHigh)`；写手达 `Neon (XHigh)` 配 `Neon (XHigh)`（别名回退 `pro`）。
      - **Final Phase 全轨 6 轴终局冷审**：**`Gemini Neon (High/XHigh)`**（全轨最高写手为 `Neon XHigh` 时主裁判须配 `Neon XHigh`；高危安全/并发向可额外**加配**跨视角安全旗舰 **`Gemini Carbon (High)`**，或当全轨最高写手未超 `Neon High` 时直选 `Carbon (High)`；别名回退 `pro`）。
   8. **`playtester`（零源码黑盒多模态试吃员）**：**`Gemini Neon (High)`**（重度复杂 UI 交互可升 `XHigh`，别名回退 `pro`）——多模态识图准、极低编造率；禁派 `Helium Low/Med` 防看图脑补。
+  9. **`monitor`（长跑 `/swarm` 可选看门狗，按 `swarm-scheduler.md` 启用）**：实查 `swarm(action="models")` 有余量时优先 **`Gemini Helium (High)`**（缺额默认不挂防继承旗舰烧额，除非用户同意省 `model` 回退默认）。
 
 ## 3. `kratos-council` 开席配席速查（开席前须亮表获用户确认；`invoke_subagent` 静态枚举受限时括号内 `flash`/`pro` 回退并明示）
 

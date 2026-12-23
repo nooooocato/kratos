@@ -28,3 +28,4 @@
   - `COMMIT: <7-char-sha>`（合入成功时必填；`RED_WAVE` 注明锁测文件数、静态洁净与真红灯摘要；`GREEN_WAVE` 若有早于 `<PRE_WAVE>` 的 `LOCKED_TEST_MODIFIED` 显式列文件名供冷验核对）
   - `BOUNCED_WORKERS: <worker|BASELINE_FAILURE|CROSS_MODULE_REGRESSION> -> <file[:line]> <1-line root cause>`（无则省略，多条换行）
   - `CHECKS: <cmd> (exit <code>, <1-line summary>)`（多条门禁可分号或分行简列）
+- **`/swarm` 交接**：发帖（含 `BLOCKED`）须以 `@coordinator` 开头、禁 `@` 他席/`@all`；同 Phase 复用时交稿后直接结束本轮待命（若调 `swarm_wait` 须 `mentions_only=true` 且仅传消费唤醒批最大 `seq`，**严禁传自身发帖 `seq`**）；仅响应主持人 `@<本席>`，其余唤醒（含 `@all`/他席/`monitor`）一律静默忽略、禁发帖并结束本轮待命（或按最新 `seq` 重入 `swarm_wait`）。

@@ -15,7 +15,7 @@ description: >-
   - 主线先定位 Track（或指定范围），预跑 `L4` 雷达（若已配置）与 `python <plugin_dir>/scripts/drift_radar.py --repo .`（带 `radar_since_sha` 若有，留意 `[Stale?]` 卡、`BACKLOG.md` 额度与 `PROTOCOL.md §5` 缺口提示）；`verify_scope.py` 由冷审亲自执行（禁热会话代跑），门禁阻塞与盲区按 `PROTOCOL.md §5` 判定。
   - **若承接自作者热会话（如 `kratos-work` Final Phase），严禁自审**：将全轨 `<track_base>..HEAD`、`spec/plan`（含全部 `[red_lock]`）/`product/product-ambitions/tech-stack`、命中 SOP、`L4`/雷达输出、`PROTOCOL.md §5` 及下方 6 轴全文（零作者辩解）整体委托给冷上下文 `e2a-verifier.md`（按 `<plugin_dir>/references/agy-models.md` 配不低于写手的 Gemini 旗舰高档；确无子代理且无法另开冷窗时的降级口径见 `PROTOCOL.md §4`）。
   - 人类新开冷窗调用则当前会话可直接执行。
-  - **黑盒试吃与静动拆分（按需）**：本轨触及用户可见交互且 `L0`–`L3` 门禁已绿（非“仅审不改”）时，按需派冷上下文 `playtester.md`（缺操控/对账工具时最多派 1 轮 `toolsmith.md` 落 `.work/tools/`，仍缺或需改代码/依赖则记 `SKIPPED` 入盲区；有端口/文件锁冲突则在冷审门禁后串行），仅收回纯文本摘要与报告路径。`/swarm` 下可将 6 轴中的**纯静态只读审校**（读冻结 `<sha>`、不跑 `verify_scope.py`、不碰构建或未忽略路径）与动态 `L0`–`L4` / `playtester`（独占 `CPU-Build`/`GPU-Env` 1 槽）并行错峰执行；**汇总严格 Fail-Closed**（任一 `Blocked` 即 `Blocked`、任一 `Fail` 即 `Fail`，热会话主理人严禁降级或豁免子裁判 `Fail`）。
+  - **黑盒试吃与静动拆分（按需）**：本轨触及用户可见交互且 `L0`–`L3` 门禁已绿（非“仅审不改”）时，按需派冷上下文 `playtester.md`（缺操控/对账工具时最多派 1 轮 `toolsmith.md` 落 `.work/tools/`，仍缺或需改代码/依赖则记 `SKIPPED` 入盲区；有端口/文件锁冲突则在冷审门禁后串行），仅收回纯文本摘要与报告路径。`/swarm` 下（须按 `<plugin_dir>/references/swarm-scheduler.md` 调度）可将 6 轴中的**纯静态只读审校**（读冻结 `<sha>`、不跑 `verify_scope.py`、不碰构建或未忽略路径）与动态 `L0`–`L4` / `playtester`（独占 `CPU-Build`/`GPU-Env` 1 槽）并行错峰执行；**汇总严格 Fail-Closed**（任一 `Blocked` 即 `Blocked`、任一 `Fail` 即 `Fail`，热会话主理人严禁降级或豁免子裁判 `Fail`）。
 
 沿 6 条轴核验：
 1. **契约与放弃清单**：必保项、数值预算与外部裁判是否全数实测通过，有无偷跑 `product-ambitions` 或越界实现放弃项。

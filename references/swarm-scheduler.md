@@ -37,4 +37,8 @@
 ## 4. Coordinator 减负与防踩坑
 - **轻量协调**：Coordinator 只管 DAG、调度、监控、文件所有权、账本与人类沟通，**不亲自通读大批业务源码、不吞原始构建日志**；上下文偏重（如跨 Phase 后）主动提示清屏开新窗续推。
 - **裁运分离不可打破**：`integrator` 属交付环，**绝不可替代 Phase 末与终局的独立冷 `e2a-verifier`**；合流连打回 2 轮未收敛按 `PROTOCOL.md §3` 唤 `toolsmith` 或触 HITL #3。
-- **派工透传必带项**：给 `share` 写手的 brief 须显式写明「① 先读 `AGENTS.md` 与 `kratos/PROTOCOL.md §4`（单轨模式口径）；② 本波独占文件所有权白名单（及允许拼合的共享注册表；低风险早分叉 `coder` 额外写明禁碰高危测试目录且单测与未实现 `todo!()` 桩隔离）；③ **薄验证禁令**（禁跑全量 verify/重构建/E2E，交工前在 `share` 分支完成单分片静态清理、提交并回传 `分支/SHA + 改动清单`）」。
+- **派工透传必带项**：
+  - **全体业务 `/swarm` worker（`monitor`/`narrator` 除外）必注入**：① 凡看板发帖（含完赛、`BLOCKED` 与 `recon` 回执）一律以 **`@coordinator`** 开头；② 互称用反引号，**禁 `@` 他席或 `@all`**。
+  - **追加给 `share` 写手**：① 先读 `AGENTS.md` 与 `kratos/PROTOCOL.md §4`（单轨模式口径）；② 本波独占文件所有权白名单（及允许拼合的共享注册表；低风险早分叉 `coder` 额外写明禁碰高危测试目录且单测与未实现 `todo!()` 桩隔离）；③ **薄验证禁令**（禁跑全量 verify/重构建/E2E，交工前在 `share` 分支完成单分片静态清理、提交并回传 `分支/SHA + 改动清单`，发完 `@coordinator` 直接结束本轮待命，禁拿自身 `seq` 调 `swarm_wait`）。
+- **游标与防漏读**：`last_seen_seq` 仅随实际消费消息单调递增，**严禁用自身 `add`/`post_message` 返回 `seq` 覆写**；回复用户结束本轮前若仍有在跑 worker（且已注入 `read_board`），先 `read_board` 清在途回执。
+- **可选看门狗（覆盖宿主默认）**：短平快交互波与议会免挂 `monitor`；仅在**已显式启用 `/swarm`（已载宿主 `native_swarm`）**的过夜 `/goal` 或跨多 Phase 无人值守长跑且宿主含 `swarm_monitor` 时按需启用，按 `agy-models.md` 优先配轻档覆盖默认继承（缺额默认不挂，除非用户同意继承默认模型），其余遵循宿主 `native_swarm` 规范。
