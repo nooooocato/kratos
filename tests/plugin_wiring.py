@@ -80,8 +80,17 @@ ASSET_DEPLOY_ALIASES: dict[str, tuple[str, ...]] = {
     "knowledge_index.md": ("knowledge_index.md", "knowledge/index.md"),
 }
 
+# Normalized (whitespace-collapsed, newline-free) char budget across reachable DOC_DIRS docs
+# (includes frontmatter & fenced code blocks so neither can hide token bloat).
+DOC_CHAR_WATERMARK = 56_000
+MAX_REACHABLE_DOC_CHARS = 62_000
+
 _INLINE_OR_COMMENT_RE = re.compile(r"(`+)[^\n`]*?\1|<!--.*?-->", re.DOTALL)
 _PARAM_TAG_RE = re.compile(r"^\[(red_lock|checkpoint): (?:<[^>]+>|[0-9a-f]{7,40})\]$")
+_MERMAID_BLOCK_RE = re.compile(r"^```mermaid[ \t]*\r?\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
+_MODEL_TABLE_ROW_RE = re.compile(r"^\|\s*(?:~~)?\*\*([^*|]+?)\*\*(?:~~)?")
+_BROAD_MODEL_FAMILIES = frozenset({"Gemini", "Claude"})
+_GENERIC_MODEL_WORDS = frozenset({"Orchestrator"})
 
 
 @dataclass(frozen=True)
@@ -98,6 +107,9 @@ class AuditReport:
     cycles: list[frozenset[str]] = field(default_factory=list)
     tag_locations: dict[str, list[str]] = field(default_factory=dict)
     cross_file_tags: frozenset[str] = field(default_factory=lambda: CROSS_FILE_TAGS)
+    model_codenames: list[str] = field(default_factory=list)
+    reachable_doc_chars: int = 0
+    max_reachable_chars: int = MAX_REACHABLE_DOC_CHARS
     findings: list[AuditFinding] = field(default_factory=list)
 
 
@@ -264,14 +276,51 @@ def _rel(path: Path, root: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
+def extract_model_codenames(agy_models_text: str) -> list[str]:
+    """Dynamically extract concrete sub-model codenames from agy-models.md table (zero mirror)."""
+    codenames: set[str] = set()
+    for line in agy_models_text.splitlines():
+        m = _MODEL_TABLE_ROW_RE.match(line.strip())
+        if not m:
+            continue
+        full = m.group(1).strip()
+        raw = re.sub(r"\s*\([^)]*\)", "", full).strip()
+        for fam in _BROAD_MODEL_FAMILIES:
+            if raw.startswith(f"{fam} "):
+                raw = raw[len(fam) + 1 :].strip()
+        if not raw or raw in _BROAD_MODEL_FAMILIES or raw in _GENERIC_MODEL_WORDS:
+            continue
+        codenames.add(raw)
+        # Also catch versionless partner tier names like "Opus" / "Sonnet" from "Opus 5.5"
+        first_tok = raw.split()[0]
+        if first_tok != raw and len(first_tok) >= 4:
+            codenames.add(first_tok)
+    return sorted(codenames)
+
+
+def extract_mermaid_blocks(readme_text: str) -> list[str]:
+    visible = strip_html_comments(readme_text)
+    return [m.group(1) for m in _MERMAID_BLOCK_RE.finditer(visible)]
+
+
+def normalized_char_count(text: str) -> int:
+    """Count characters after collapsing all whitespace/newlines (formatting-neutral)."""
+    collapsed = re.sub(r"\s+", " ", text).strip()
+    return len(collapsed)
+
+
 def analyze_plugin(
     repo_root: Path,
     *,
     cross_file_tags: frozenset[str] = CROSS_FILE_TAGS,
     local_tags: frozenset[str] = LOCAL_TAGS,
     allowed_cycles: frozenset[frozenset[str]] = ALLOWED_SKILL_CYCLES,
+    max_reachable_chars: int = MAX_REACHABLE_DOC_CHARS,
 ) -> AuditReport:
-    report = AuditReport(cross_file_tags=cross_file_tags)
+    report = AuditReport(
+        cross_file_tags=cross_file_tags,
+        max_reachable_chars=max_reachable_chars,
+    )
     root_resolved = repo_root.resolve()
     skills_dir = repo_root / "skills"
     refs_dir = repo_root / "references"
@@ -292,13 +341,16 @@ def analyze_plugin(
     )
     asset_files = sorted(_rel(p, repo_root) for p in assets_dir.rglob("*.md")) if assets_dir.exists() else []
 
+    raw_docs: dict[str, str] = {}
     cleaned_docs: dict[str, str] = {}
     for d in DOC_DIRS:
         base = repo_root / d
         if base.exists():
             for p in sorted(base.rglob("*.md")):
                 rel = _rel(p, repo_root)
-                cleaned, unclosed = preprocess_doc(p.read_text(encoding="utf-8"))
+                raw_txt = p.read_text(encoding="utf-8")
+                raw_docs[rel] = raw_txt
+                cleaned, unclosed = preprocess_doc(raw_txt)
                 cleaned_docs[rel] = cleaned
                 if unclosed:
                     report.findings.append(
@@ -482,6 +534,97 @@ def analyze_plugin(
                 AuditFinding("UNUSED_REGISTERED_TAG", "LOCAL_TAGS", f"`{tag}` appears in 0 files")
             )
 
+    # 6. Zero-mirror sub-model codename guard (concrete codenames stay inside references/agy-models.md)
+    models_rel = "references/agy-models.md"
+    if models_rel in cleaned_docs:
+        codenames = extract_model_codenames(cleaned_docs[models_rel])
+        report.model_codenames = codenames
+        if codenames:
+            code_rx = re.compile(
+                r"(?<![A-Za-z0-9_])(" + "|".join(re.escape(c) for c in codenames) + r")(?![A-Za-z0-9_])",
+                re.IGNORECASE,
+            )
+            for rel in live_docs:
+                if rel == models_rel:
+                    continue
+                # Strip only frontmatter + HTML comments so fenced code blocks cannot hide model IDs
+                body_with_fences = strip_html_comments(strip_frontmatter(raw_docs[rel]))
+                hits = sorted({m.lower() for m in code_rx.findall(body_with_fences)})
+                if hits:
+                    report.findings.append(
+                        AuditFinding(
+                            "HARDCODED_MODEL_NAME",
+                            rel,
+                            f"concrete sub-model codename(s) {hits} belong only in `{models_rel}`",
+                        )
+                    )
+
+    # 7. README.md static skill coverage, unknown-skill & Mermaid syntax sanity (optional)
+    readme_path = repo_root / "README.md"
+    if readme_path.is_file():
+        readme_raw = readme_path.read_text(encoding="utf-8")
+        readme_body, readme_unclosed = preprocess_doc(readme_raw)
+        if readme_unclosed:
+            report.findings.append(
+                AuditFinding("UNCLOSED_CODE_FENCE", "README.md", "fenced code block never closed before EOF")
+            )
+        body_skills = extract_skill_mentions(readme_body)
+        for unknown in sorted(body_skills - skill_set):
+            report.findings.append(
+                AuditFinding("UNKNOWN_SKILL_REF", "README.md", f"references unknown skill `{unknown}`")
+            )
+        for missing in sorted(skill_set - body_skills):
+            report.findings.append(
+                AuditFinding("MISSING_README_SKILL", "README.md", f"skill `{missing}` missing from README prose/table")
+            )
+        mermaid_blocks = extract_mermaid_blocks(readme_raw)
+        if mermaid_blocks:
+            mermaid_skills: set[str] = set()
+            for blk in mermaid_blocks:
+                active_lines: list[str] = []
+                for ln_no, ln in enumerate(blk.splitlines(), 1):
+                    s = ln.strip()
+                    if not s or s.startswith("%%"):
+                        continue
+                    active_lines.append(ln)
+                    if s.count('"') % 2 != 0:
+                        report.findings.append(
+                            AuditFinding(
+                                "BROKEN_MERMAID_SYNTAX",
+                                "README.md",
+                                f"unbalanced double quotes in mermaid block line {ln_no}: {s[:60]}",
+                            )
+                        )
+                mermaid_skills.update(extract_skill_mentions("\n".join(active_lines)))
+            for unknown in sorted(mermaid_skills - skill_set):
+                report.findings.append(
+                    AuditFinding("UNKNOWN_SKILL_REF", "README.md", f"mermaid references unknown skill `{unknown}`")
+                )
+            for missing in sorted(skill_set - mermaid_skills):
+                report.findings.append(
+                    AuditFinding(
+                        "MISSING_README_MERMAID_SKILL",
+                        "README.md",
+                        f"skill `{missing}` missing from README Mermaid flowchart",
+                    )
+                )
+
+    # 8. Formatting-neutral reachable doc budget (includes frontmatter & code fences; strips HTML comments)
+    report.reachable_doc_chars = sum(
+        normalized_char_count(strip_html_comments(raw_docs[d])) for d in live_docs
+    )
+    if max_reachable_chars > 0 and report.reachable_doc_chars > max_reachable_chars:
+        report.findings.append(
+            AuditFinding(
+                "DOC_BUDGET_EXCEEDED",
+                "DOC_DIRS",
+                (
+                    f"reachable normalized doc chars {report.reachable_doc_chars:,} exceeds ceiling "
+                    f"{max_reachable_chars:,} (trim prose or explicitly update ceiling with human approval)"
+                ),
+            )
+        )
+
     return report
 
 
@@ -504,4 +647,12 @@ def format_wiring_graph(report: AuditReport) -> str:
             Path(p).parent.name if p.endswith("SKILL.md") else Path(p).name for p in files
         )
         lines.append(f"  [{scope:5s}] {tag:36s} ({len(files)}) -> {short}")
+
+    wm_flag = " [ABOVE WATERMARK]" if report.reachable_doc_chars > DOC_CHAR_WATERMARK else ""
+    lines.append(
+        f"\n[Doc Budget] {report.reachable_doc_chars:,} / {report.max_reachable_chars:,} "
+        f"normalized reachable chars (watermark: {DOC_CHAR_WATERMARK:,}){wm_flag}"
+    )
+    if report.model_codenames:
+        lines.append(f"[Model SSOT Guard] {', '.join(report.model_codenames)}")
     return "\n".join(lines)

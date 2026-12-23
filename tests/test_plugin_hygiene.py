@@ -357,6 +357,94 @@ class PluginWiringAnalyzerTddTests(unittest.TestCase):
         self.assertIn("[cross] [X_TAG]", graph)
         self.assertIn("[local] [L_TAG]", graph)
 
+    def test_catches_readme_missing_skill_mermaid_drift_hardcoded_model_and_doc_budget(self) -> None:
+        files = minimal_valid_plugin()
+        files["references/agy-models.md"] = (
+            "# Models\n"
+            "| 模型 | 档位 |\n"
+            "| :--- | :--- |\n"
+            "| **Gemini Neon** | High |\n"
+            "| **Claude Opus 5.5** | High |\n"
+        )
+        files["skills/kratos-alpha/SKILL.md"] += (
+            "\nSee `agy-models.md`; avoid Claude unless approved; leaked Neon here.\n"
+        )
+        files["README.md"] = (
+            "# Demo\n"
+            "| `/kratos-alpha` |\n"
+            "```mermaid\n"
+            "flowchart TD\n"
+            '  A["/kratos-alpha] --> B["ok"]\n'
+            "```\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write_tree(root, files)
+            report = analyze_plugin(
+                root,
+                cross_file_tags=self.SYNTH_CROSS,
+                local_tags=self.SYNTH_LOCAL,
+                max_reachable_chars=100,
+            )
+        codes = finding_codes(report)
+        self.assertIn("HARDCODED_MODEL_NAME", codes)
+        self.assertIn("MISSING_README_SKILL", codes)
+        self.assertIn("MISSING_README_MERMAID_SKILL", codes)
+        self.assertIn("BROKEN_MERMAID_SYNTAX", codes)
+        self.assertIn("DOC_BUDGET_EXCEEDED", codes)
+        # Broad family name "Claude" must NOT trigger HARDCODED_MODEL_NAME; only "Neon" does.
+        model_findings = [f for f in report.findings if f.code == "HARDCODED_MODEL_NAME"]
+        self.assertEqual(len(model_findings), 1)
+        self.assertIn("neon", model_findings[0].detail)
+        self.assertNotIn("claude", model_findings[0].detail)
+
+    def test_redteam_wiring_catches_readme_ghost_commented_mermaid_fenced_model_and_frontmatter_bloat(self) -> None:
+        files = minimal_valid_plugin()
+        files["references/agy-models.md"] = (
+            "# Models\n"
+            "| 模型 | 档位 |\n"
+            "| :--- | :--- |\n"
+            "| **Gemini Neon** | High |\n"
+            "| **Claude Opus 5.5** | High |\n"
+            "| **Orchestrator (Neon/Carbon)** | Fixed |\n"
+        )
+        # Generic word "Orchestrator" must NOT false-positive, while fenced lowercase "gemini-neon" & "Opus" MUST fail
+        files["skills/kratos-alpha/SKILL.md"] = (
+            "---\nname: kratos-alpha\ndescription: " + ("x" * 180) + "\n---\n"
+            "# Alpha\n"
+            "The Wave Orchestrator calls `kratos-beta`, reads `card.md`, `agy-models.md`, `PROTOCOL.md`, `<plugin_dir>/scripts/tool.py`.\n"
+            "Emit `[X_TAG]` and `[L_TAG]`.\n"
+            "```text\nmodel: gemini-neon and Claude Opus\n```\n"
+        )
+        files["README.md"] = (
+            "# Demo\n"
+            "Uses `/kratos-alpha`, `/kratos-beta`, and `/kratos-ghost`.\n"
+            "<!--\n```mermaid\nflowchart TD\n  A[\"/kratos-alpha\"] --> B[\"/kratos-beta\"]\n```\n-->\n"
+            "```mermaid\n"
+            "flowchart TD\n"
+            "  %% /kratos-beta\n"
+            '  A["/kratos-alpha"] --> B["done"]\n'
+            "```\n"
+        )
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            write_tree(root, files)
+            report = analyze_plugin(
+                root,
+                cross_file_tags=self.SYNTH_CROSS,
+                local_tags=self.SYNTH_LOCAL,
+                max_reachable_chars=250,
+            )
+        codes = finding_codes(report)
+        self.assertIn("HARDCODED_MODEL_NAME", codes)
+        self.assertIn("UNKNOWN_SKILL_REF", codes)
+        self.assertIn("MISSING_README_MERMAID_SKILL", codes)
+        self.assertIn("DOC_BUDGET_EXCEEDED", codes)
+        mf = [f for f in report.findings if f.code == "HARDCODED_MODEL_NAME"][0]
+        self.assertIn("neon", mf.detail)
+        self.assertIn("opus", mf.detail)
+        self.assertNotIn("orchestrator", mf.detail)
+
 
 if __name__ == "__main__":
     if "--graph" in sys.argv:
