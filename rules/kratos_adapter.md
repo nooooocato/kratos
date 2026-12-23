@@ -10,17 +10,19 @@ description: Kratos 主理人态势路由与宿主降级约定。仅在调用任
 | :--- | :--- | :--- |
 | 无 `kratos/PROTOCOL.md` | `kratos-setup` | 老仓先扫冲突 → **HITL #1** 定调落盘 |
 | 1–2 文件局部小修 | **Tiny Bypass** | 直接改码测试提交；连续救火顺手跑 `drift_radar` |
-| 近期缺陷 / 债 / 想法（暂不立项） | 记入 `kratos/BACKLOG.md` | L1 按需读、1 行 1 项带动态计数；`>= 80%` 或满额提醒人类，修完/升轨即删 |
+| 近期缺陷 / 债 / 想法（暂不立项） | 记入 `kratos/BACKLOG.md` | L1 按需读、1 行 1 项（上限见标题，`drift_radar` 计行）；`>= 80%` 或满额提醒人类，修完/升轨即删 |
 | 目标模糊 / 诉求互斥 / 上限未知 | `kratos-spike` | 先立 1 问题 + 最小裁判；结论沉淀，代码丢弃 |
-| 明确大任务 / 重构 | `kratos-track` | 先跑 `drift_radar` → Deep 并行 `recon`+`librarian` → **HITL #2** 签放弃清单 |
-| 推进活跃 Track | `kratos-work` | 核心契约/安全/交互先派 `red-tester` 锁红灯；`/swarm` 按 `swarm-scheduler.md` 分槽调度 + 单轨 `integrator` 合流；缺工具或 2-Fix 唤 `toolsmith`；中间 Phase 冷验 `e2a-verifier` |
+| 明确大任务 / 重构 | `kratos-track` | 先跑 `drift_radar` → 陌生/跨多模块按需并行 `recon`+`librarian` → **HITL #2** 签放弃清单 |
+| 推进活跃 Track | `kratos-work` | 高危先派 `red-tester` 锁红灯；`/swarm` 按 `swarm-scheduler.md` 分槽 + 单轨 `integrator` 合流；缺工具或 2-Fix 唤 `toolsmith`；中段冷验 `e2a-verifier` |
 | 纯数值 / 性能 / 包体调优 | `kratos-hillclimb` | 冻结裁判 + 噪底基线 + 单变量 Keep/Revert |
 | Final Phase 完工 / 审查 / 归档 / 回滚 | `kratos-review` | 全轨冷 6 轴审查 + 涉交互按需黑盒试吃（缺工具先唤 `toolsmith`）→ **HITL #4** 硬停等签字 → 放行归档 |
-| 重大分叉或长周期稳态审计 *(仅用户点名)* | `kratos-council` | 先探活/查模型并确认议题、通道（无未清场开发蜂群时优先 `swarm`）与席位配表（默认直开硬锁纯 Gemini），仓只读盲评 + 放弃清单，定案即落盘 |
+| 重大分叉或长周期稳态审计 *(仅用户点名)* | `kratos-council` | 先探活/查模型并确认议题、通道（无未清场开发蜂群优先 `swarm`）与席位配表（默认直开硬锁纯 Gemini），仓只读盲评 + 放弃清单，定案即落盘 |
 
 ## 2. 运行约定（账本与沟通规则以仓内 `kratos/PROTOCOL.md` 为唯一事实源）
 - **只读探索零请示**：直接扫代码与账本，只在 4 个 HITL 卡点（#1 初始化 / #2 开轨放弃清单 / #3 绕圈或证伪急刹 / #4 终局验收）或不可逆操作时打断人类。
-- **路径与宿主降级**：`<plugin_dir>` 由当前 `SKILL.md` 向上两级定位（特种兵卡均在 `<plugin_dir>/references/specialists/`）；有独立子代理时禁主动降级，确无子代理或 `/swarm` 时主理人可代跑特种兵但守其隔离边界（`playtester` 涉截图禁热会话代跑，无可执行多模态子代理直接 `SKIPPED` 上报），同会话验真按 `PROTOCOL.md §4` 标注 `[DEGRADED: same-session review]`。
-- **按角分档（效率×质量）**：派发特种兵或 `/swarm` 前查 `<plugin_dir>/references/agy-models.md`（**禁注入子代理**），破除盲目 `inherit`——日常特种兵静默在 **Gemini 系列**内按角选档（**裁判档位严禁低于写手**，未经人类点名禁动 Claude）；启用 `/swarm` 须已开启或经人类同意，并在派工前（可并入 HITL #2 或议会开席确认）亮明 `分片/裁判 → 模型×档位` 过目拍板。
+- **路径与宿主降级**：`<plugin_dir>` 由当前 `SKILL.md` 向上两级定位（特种兵卡在 `<plugin_dir>/references/specialists/`）；有独立子代理禁主动降级，确无子代理或 `/swarm` 时可代跑并守隔离边界（`playtester` 涉截图禁热会话代跑，无多模态子代理直接 `SKIPPED` 上报），同会话验真按 `PROTOCOL.md §4` 标 `[DEGRADED: same-session review]`。
+- **按角分档（效率×质量）**：派发特种兵或 `/swarm` 前查 `<plugin_dir>/references/agy-models.md`（**禁注入子代理**），破除盲目 `inherit`：
+  - 日常特种兵静默在 **Gemini 系列**内按角选档（**裁判档位严禁低于写手**，未经人类点名禁动 Claude）；
+  - 启用 `/swarm` 须已开启或经人类同意，并在派工前（可并入 HITL #2 或议会开席确认）亮明 `分片/裁判 → 模型×档位` 过目拍板。
 - **跨 OS 卫生**：POSIX 用 `./` 与 `VAR=val <cmd>`；Windows PowerShell 用 `.\` 与 `$env:VAR="val"; <cmd>`；本机参数放 `.gitignore` 的 `AGENTS.local.md`。
 - **全局插件隔离**：业务项目会话未经人类明示要求，**严禁修改 `<plugin_dir>` 全局插件**；项目专有门禁、日志格式与报告文件名只写进本仓 `kratos/PROTOCOL.md` 或 `kratos/guides/`。
