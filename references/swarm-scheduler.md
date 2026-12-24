@@ -25,14 +25,14 @@
      - Coordinator 禁通读大批业务码亲写骨架；需深读既有代码时派 1 路短命 `skeleton` 写手（`share`）交 `integrator` 跑 `SKELETON_WAVE` 压合提交 `<skeleton_sha>`。
   2. **按风险分流并发起飞（`LLM-IO` 混合波）**：
      - **高危分片**（核心契约、安全/权限/沙箱、状态机/持久化、公共 API/CLI、高风险核心交互）：派 `red-tester`（`share`）纯写红灯测试；
-     - **低风险正交分片**（纯展示 UI/样式、文案、常量/日志调优或既有测试覆盖的内部重构，且文件与高危分片完全正交、单测与未实现桩隔离）：跳过独立 `red-tester`，与本波 `red-tester` 并行派 `coder` 一步交工，留待 `GREEN_WAVE` 一并合入（禁碰高危测试目录与锁测）。
+     - **低风险正交分片**（纯展示 UI/样式、文案、常量/日志调优或既有测试覆盖的内部重构，且文件与高危分片完全正交、单测与未实现桩隔离）：跳过独立 `red-tester`（无需全员硬卡 `RED_WAVE`，**禁擅自把高危分片降级跳过红锁**），与本波 `red-tester` 并行派 `coder` 一步交工，留待 `GREEN_WAVE` 一并合入（禁碰高危测试目录与锁测）。
      - 写手仅可跑无锁极速静态检查，**禁跑重构建/全量 verify**，交工前在 `share` 提交并回传**不可变 commit SHA + 改动清单**。
   3. **单轨验红锁死（`RED_WAVE`，仅高危分片）**：
      - 派/唤醒 `integrator.md` 调 `kratos_ctl.py merge-wave --wave red`（两步隔离令牌确认：先静态洁净 + 真红灯审尾日志，再凭 `CONFIRM_TOKEN` 原子提交单次非 merge `<red_sha>`）。
      - 任一分片不合格则整波 `BOUNCE` 打回责任 `red-tester`（保留健康分片 commit SHA 待重跑）；Coordinator 收摘要后将 `[red_lock: <7-char-sha>]` 写入并独立提交 `plan.md`。全低风险 Phase 跳过本步。
   4. **高危实现波 + 全 Phase 单轨验绿（`GREEN_WAVE`）**：
      - 基于含 `[red_lock]` 的 `HEAD` 派发高危 `coder`（`share`，对锁测只读）；连同步骤 2 的低风险 `coder` commit SHA 一并交 `integrator` 调 `kratos_ctl.py merge-wave --wave green --locks-from-plan <plan.md>`。
-     - 门禁全绿即压合单次提交；任意失败或冲突一律整波自动回滚 `BOUNCE`/`CONFLICT`（保留健康分片 SHA，仅打回缺陷写手后重跑整波；若 `PRE_WAVE_CHECK: FAIL` 实证基线本身损坏，先修基线再重放）。Coordinator 收 ≤15 行摘要后独立提交 `plan.md`。
+     - 门禁全绿即压合单次提交；任意失败或冲突一律整波自动回滚 `BOUNCE`/`CONFLICT`（保留健康分片 SHA，仅打回缺陷写手后重跑整波；若在无外部/`.gitignore` 状态污染且保留原环境变量下 `PRE_WAVE_CHECK: FAIL` 实证基线本身损坏，先修基线再重放，否则按跨模块回归处理）。Coordinator 收 ≤15 行摘要后独立提交 `plan.md`。
   5. **Phase 绿灯减法精修（`Shape & Fine`）**：全波绿灯后、进 `e2a-verifier` 前，若存在跨分片旧路径退役（Zero Bonsai）或明显冗余，派单写手（`share`）做 1 次减法提交 + `integrator` 复验。
 
 ## 3. 保守异构流水线重叠与静动拆分（CPU-LLM Pipelining）
@@ -49,6 +49,6 @@
 - **裁运分离**：`integrator` 绝不可替代独立冷 `e2a-verifier`；合流连打回 2 轮未收敛按 `PROTOCOL.md §3` 唤 `toolsmith` 或触 HITL #3。
 - **派工透传必带项**：
   - **全体业务 `/swarm` worker（`monitor`/`narrator` 除外）**：① 看板发帖一律 `@coordinator` 开头；② 互称用反引号，**禁 `@` 他席或 `@all`**。
-  - **追加给 `share` 写手**：① 先读 `AGENTS.md` 与 `kratos/PROTOCOL.md §4`；② 本波独占文件所有权白名单（禁碰共享注册表与治理文件；低风险早分叉 `coder` 禁碰高危测试目录且单测与未实现桩隔离）；③ **薄验证禁令**（禁跑重构建/全量 verify/E2E，在 `share` 分支提交后回传**不可变 commit SHA + 改动清单**，发完 `@coordinator` 直接结束本轮待命，禁拿自身 `seq` 调 `swarm_wait`）。
+  - **追加给 `share` 写手**：① 先读 `AGENTS.md` 与 `kratos/PROTOCOL.md §4`；② 本波独占文件所有权白名单（禁碰共享注册表与治理文件；低风险早分叉 `coder` 禁碰高危测试目录且单测与未实现桩隔离）；③ **薄验证禁令**（禁跑重构建/全量 verify/E2E，完成单分片静态清理并在 `share` 分支提交后回传**不可变 commit SHA + 改动清单**，发完 `@coordinator` 直接结束本轮待命，禁拿自身 `seq` 调 `swarm_wait`）。
 - **游标防漏读**：`last_seen_seq` 仅随实际消费消息单调递增，**严禁用自身 `add`/`post_message` 返回 `seq` 覆写**；回复用户前若有在跑 worker，先 `read_board` 清在途回执。
 - **可选看门狗**：短平快波次与议会免挂 `monitor`；仅无人值守过夜 `/goal` 或跨多 Phase 长跑且宿主含 `swarm_monitor` 时按需启用，按 `agy-models.md` 配轻档（缺额默认不挂，除非用户同意继承默认）。

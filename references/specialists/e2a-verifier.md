@@ -10,7 +10,7 @@
 - **阶段验真**：`spec.md`、`plan.md`、`git diff <prev_checkpoint_or_pre_fix_HEAD>..HEAD`、`PROTOCOL.md §5` 与命中知识卡/SOP。
   - `Review Fixes` 复验另附 `product.md`、`tech-stack.md` 与上轮未结清单/拍板决议，核销无漏修、核查非豁免修复含命中原故障的实态回归断言与红灯摘要/高危 `[red_lock]`、无越界改分叉/UB；多轮或触核心结构时末轮核对累计 `<first_review_HEAD>..HEAD`。
 - **终局 6 轴冷审**：全轨 `<track_base>..HEAD`（`<track_base>` 取建轨提交父提交，首提交取空树 SHA），另附 `product.md`、`product-ambitions.md`、`tech-stack.md`、主线预跑的 `drift_radar`/`L4` 输出及 `kratos-review §1` 六轴全文。
-- **亲自扫域**：核阅 `git notes` 豁免/争议记录并亲自执行：
+- **亲自扫域**：核阅 `git notes` 豁免/争议记录并亲自执行（无活跃 Track 仅审指定范围时省 `--locks-from-plan`）：
   `python -B <plugin_dir>/scripts/verify_scope.py --repo . --base <base_sha> --locks-from-plan <plan.md>`
   - 禁轻信作者热会话预跑输出；零词表自引导，按本仓技术栈补 `--test-glob`/`--interactive`/`--guard`/`--assert`（含内联测试如 Rust `#[cfg(test)]` 时须把对应源码纳入 `--test-glob`）。
   - `FACTS_ONLY` 不算已审通过，`exit 2 = ATTENTION` 为机械红旗而非脚本报错；无脚本则直接核查 `git diff`。

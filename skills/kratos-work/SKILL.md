@@ -16,24 +16,24 @@ description: >-
 
 ## 2. 里程碑自治内循环
 - **并行与分档纪律**：
-  - 同 Phase 文件边界完全正交时，在已开启 `/swarm` 或经人类同意并过目 `分片/裁判 → 模型×档位` 配表（含「独立红锁 / 低风险直出」分流，HITL #2 已拍板则免复问；分档查 `agy-models.md`，未获点名禁派 Claude）后，可走 `/swarm`（**须先加载 `swarm-scheduler.md`**，单轨 `integrator.md` 合流）或仓外 `git worktree` 并行；有耦合或仅 1–2 小项坚决串行。
+  - 同 Phase 文件边界完全正交时，在已开启 `/swarm` 或经人类同意并过目 `分片/裁判 → 模型×档位` 配表（含「独立红锁 / 低风险直出」分流，HITL #2 已拍板则免复问，**事后重拆或降级高危分片须人类确认**；分档查 `agy-models.md`，未获点名禁派 Claude）后，可走 `/swarm`（**须先加载 `swarm-scheduler.md`**，单轨 `integrator.md` 合流）或仓外 `git worktree` 并行；有耦合或仅 1–2 小项坚决串行。
   - **一文件一写手、禁并行写手碰治理文件**（`kratos/` 账本与仓根 `AGENTS.md`）；合入前禁 `kill`，退场无论成败清理隔离环境与临时分支。
 - **干净上下文透传**：子代理/`/swarm` 写手默认看不到本 Skill，派发 brief 须令其先读 `AGENTS.md` 与 `kratos/PROTOCOL.md §4`，写清目标 spec 锚点、文件白名单、验证边界（`/swarm` 写手附薄验证禁令与不可变 SHA 回传要求）与提交归属。
 
 逐项推进待完成 Milestone（标 `[~]`）：
 1. **TDD 与断言锁**：按 `PROTOCOL.md §4` 跑红绿 TDD 并锁定既有断言；前置裁判命令或交互驱动落地可跑后立刻回写 `PROTOCOL.md §5`。
-   - **高危独立红锁**：核心契约、安全/权限/沙箱、状态机/持久化、公共 API/CLI 或高危核心交互，必要时先单提极薄骨架（含共享注册槽），再派 `red-tester.md` 产出静态洁净的真红灯、单提 `<red_sha>` 并记 `[red_lock: <7-char-sha>]`（实现写手对锁测只读，争议走 `[TEST_DISPUTE]`）。
+   - **高危独立红锁**：核心契约、安全/权限/沙箱、状态机/持久化、公共 API/CLI 或高危核心交互，必要时先单提极薄骨架（含共享注册槽），再派 `red-tester.md` 产出静态洁净的真红灯、单提纯测试 `<red_sha>`，随后由**主线**在 `plan.md` 单独记 `[red_lock: <7-char-sha>]`（实现写手对锁测只读，争议走 `[TEST_DISPUTE]`）。
    - **低风险直出**：纯展示 UI/样式、文案、常量/日志调优或既有测试覆盖的内部重构跳过独立 `red-tester`，由写手一步完成实现与单测（`/swarm` 下按 `swarm-scheduler.md §2` 与高危 `red-tester` 并行起飞）。
    - **交互与调优**：涉 UI/CLI/API 或有状态交互时，缺驱动补前置 Milestone 或上报（禁静默降级/进生产依赖/埋后门），并提交覆盖全部入口的真实 E2E。纯数值/性能调优切入 `kratos-hillclimb`。
-2. **造工具与摩擦破局 → Toolsmith**：缺可复用操控/观测工具、内部状态靠猜或**同一故障连修 2 轮未收敛**时，停猜补丁，派 `toolsmith.md`（按 `agy-models.md` 配 Gemini 高档；无子代理则自造自测不改业务码）造探针或脚手架；跨提交回归可用 `git bisect`。实测证伪 `spec.md` 或撞上 `PROTOCOL.md §3` 阈值时带证据升级找人类。
+2. **造工具与摩擦破局 → Toolsmith**：缺可复用操控/观测工具、内部状态靠猜或**同一故障连修 2 轮未收敛**时，停猜补丁，派 `toolsmith.md`（按 `agy-models.md` 配 Gemini 高档；无子代理则自造自测不改业务码）造探针或脚手架；跨提交回归可用 `git bisect`（结束须恢复正常分支）。实测证伪 `spec.md` 或撞上 `PROTOCOL.md §3` 阈值时带证据升级找人类。
 3. **Shape & Fine 减法精修**：绿灯后对照 `product.md` 削防御废码、拉平嵌套、确认 Zero Bonsai 并复跑门禁（`/swarm` 下写手先做单分片静态清理，跨分片减法在全波绿灯后由单写手收口）。
 4. **原子提交**：代码与 `plan.md`（标 `[x]`）合一提交，验证摘要附正文或 `git notes`（`/swarm` 下由 `integrator` 提交代码波，Coordinator 独立提交 `plan.md`）。
-- **轨外发现不扩 scope**：施工中顺手发现的轨外缺陷/债**禁混入业务提交**，先记在交接/报告，由主线单独 `chore(kratos)` 提交或归档时落盘 `BACKLOG.md`。
+- **轨外发现不扩 scope**：施工中顺手发现的轨外缺陷/债**禁混入业务提交**，先记在交接/报告，由主线单独 `chore(kratos)` 提交或归档时落盘 `BACKLOG.md`（满额禁在当前 Track 分支夹带无关 Tiny Bypass 代码）。
 
 ## 3. Phase 完结：冷验交接与终局转 Review
 1. **中间 Phase**：
    - 派独立冷 `e2a-verifier.md` 验真（按 `agy-models.md` 选 Gemini 档位且**严禁低于最高写手档位**；`integrator` 不可替代本冷验；直接传 `plan.md` 路径由其跑 `verify_scope.py --locks-from-plan <plan.md>`；降级口径见 `PROTOCOL.md §4`）。
-   - `/swarm` 动态验证占槽期间可按 `swarm-scheduler.md §3` 重叠纯静态审、下阶段只读 `recon` 或外边界黑盒测试起草，**禁抢跑下阶段生产码**；遇 `Fail` 最多修 2 轮，仍不过或判 `Blocked` 带证据上报人类。
+   - `/swarm` 动态验证占槽期间可按 `swarm-scheduler.md §3` 重叠纯静态审、下阶段只读 `recon` 或外边界黑盒测试起草，**禁抢跑下阶段生产码**；遇 `Fail` 最多修 2 轮，仍不过或判 `Blocked` 带证据上报人类（若需大幅返工则追加子 Phase 或封轨另起）。
    - 通过后取**最后一次已验代码 commit** 的 7 位 SHA，在 `plan.md` 补交接快照、持久证据锚点与 `[checkpoint: <sha>]` 并单独提交 `plan.md`（**严禁 `--amend` 已验代码 commit**）。默认推进下一 Phase，上下文偏重时提示清屏开新窗。
 2. **Final Phase**：
    - 默认直接切入 `kratos-review` 完成全轨冷 6 轴审查并停等人类签字（**严禁自动归档**）。
