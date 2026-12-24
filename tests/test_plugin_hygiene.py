@@ -419,7 +419,7 @@ class PluginWiringAnalyzerTddTests(unittest.TestCase):
         files["README.md"] = (
             "# Demo\n"
             "Uses `/kratos-alpha`, `/kratos-beta`, and `/kratos-ghost`.\n"
-            "<!--\n```mermaid\nflowchart TD\n  A[\"/kratos-alpha\"] --> B[\"/kratos-beta\"]\n```\n-->\n"
+            "<!--\n```mermaid\nflowchart TD\n  A[\"/kratos-alpha\"] --- B[\"/kratos-beta\"]\n```\n-->\n"
             "```mermaid\n"
             "flowchart TD\n"
             "  %% /kratos-beta\n"
@@ -444,6 +444,38 @@ class PluginWiringAnalyzerTddTests(unittest.TestCase):
         self.assertIn("neon", mf.detail)
         self.assertIn("opus", mf.detail)
         self.assertNotIn("orchestrator", mf.detail)
+
+    def test_redteam_frontmatter_model_leak_and_tilde_mermaid_fence_caught(self) -> None:
+        files = minimal_valid_plugin()
+        files["references/agy-models.md"] = (
+            "# Models\n"
+            "| 模型 | 档位 |\n"
+            "| :--- | :--- |\n"
+            "| **Gemini Neon** | High |\n"
+            "| **Claude Opus 5.5** | High |\n"
+        )
+        files["skills/kratos-alpha/SKILL.md"] = (
+            "---\nname: kratos-alpha\ndescription: Always invoke Gemini Neon and Opus 5.5 here.\n---\n"
+            "# Alpha\n"
+            "Call `kratos-beta`, read `card.md`, `agy-models.md`, `PROTOCOL.md`, `<plugin_dir>/scripts/tool.py`.\n"
+            "Emit `[X_TAG]` and `[L_TAG]`.\n"
+        )
+        files["README.md"] = (
+            "# Demo\n"
+            "Uses `/kratos-alpha` and `/kratos-beta`.\n"
+            "~~~mermaid\n"
+            "flowchart TD\n"
+            '  A["/kratos-alpha] --> B["done"]\n'
+            "~~~\n"
+        )
+        report = self._run(files)
+        codes = finding_codes(report)
+        self.assertIn("HARDCODED_MODEL_NAME", codes)
+        self.assertIn("BROKEN_MERMAID_SYNTAX", codes)
+        self.assertIn("MISSING_README_MERMAID_SKILL", codes)
+        mf = [f for f in report.findings if f.code == "HARDCODED_MODEL_NAME"][0]
+        self.assertIn("neon", mf.detail)
+        self.assertIn("opus", mf.detail)
 
 
 if __name__ == "__main__":

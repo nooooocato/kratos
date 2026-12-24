@@ -150,15 +150,90 @@ class Matcher:
         return spans
 
 
+def _strip_comments_from_line(line: str) -> str:
+    """Strip inline/trailing comments (`//`, `/*...*/`, `<!--...-->`, `--`, `#`) outside string literals."""
+    if COMMENT_LINE_RE.match(line):
+        return ""
+    out: list[str] = []
+    i = 0
+    n = len(line)
+    in_quote: str | None = None
+    while i < n:
+        ch = line[i]
+        if in_quote is not None:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(line[i + 1])
+                i += 2
+                continue
+            if ch == in_quote:
+                in_quote = None
+            i += 1
+            continue
+        if ch == '"':
+            in_quote = '"'
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "'":
+            # Only treat `'` as a string delimiter when a matching unescaped `'` closes on this line
+            # (prevents Rust lifetimes like `'a` from swallowing trailing comments).
+            j = i + 1
+            found_close = False
+            while j < n:
+                if line[j] == "\\" and j + 1 < n:
+                    j += 2
+                    continue
+                if line[j] == "'":
+                    found_close = True
+                    break
+                j += 1
+            if found_close:
+                in_quote = "'"
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "/" and i + 1 < n and line[i + 1] == "/":
+            break
+        if ch == "/" and i + 1 < n and line[i + 1] == "*":
+            end = line.find("*/", i + 2)
+            if end == -1:
+                break
+            out.append(" ")
+            i = end + 2
+            continue
+        if ch == "<" and line[i : i + 4] == "<!--":
+            end = line.find("-->", i + 4)
+            if end == -1:
+                break
+            out.append(" ")
+            i = end + 3
+            continue
+        if ch == "-" and i + 1 < n and line[i + 1] == "-" and (i == 0 or line[i - 1].isspace()):
+            # SQL / Lua / Haskell trailing `--` comment (avoids decrement `i--`)
+            if i + 2 == n or line[i + 2].isspace() or line[i + 2] == "-":
+                break
+        if ch == "#":
+            nxt = line[i + 1] if i + 1 < n else ""
+            prv = line[i - 1] if i > 0 else ""
+            # Preserve Rust attrs `#[` / `#![`, raw strings `r#"`, JS private fields `.#`, entities `&#`
+            if nxt not in ("[", "!", '"', "#") and prv not in (".", "&", "$"):
+                break
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def count_assertions(lines: list[str], matchers: list[Matcher]) -> int:
     """Count non-overlapping assertion matches per line across independent matchers (skips comments)."""
     total = 0
     for ln in lines:
-        if COMMENT_LINE_RE.match(ln):
+        code = _strip_comments_from_line(ln)
+        if not code.strip():
             continue
         spans: list[tuple[int, int]] = []
         for m in matchers:
-            spans.extend(m.find_spans(ln))
+            spans.extend(m.find_spans(code))
         if not spans:
             continue
         spans.sort(key=lambda s: (s[0], -(s[1] - s[0])))
@@ -475,7 +550,9 @@ def _resolve_plan_locks(
             in_repo = abs_p.is_relative_to(repo_res)
             rel_posix = abs_p.relative_to(repo_res).as_posix() if in_repo else str(abs_p)
         else:
-            norm_rel = Path(_os.path.normpath(raw_p)).as_posix().lstrip("./")
+            norm_rel = Path(_os.path.normpath(raw_p)).as_posix()
+            while norm_rel.startswith("./"):
+                norm_rel = norm_rel[2:]
             abs_p = (repo_res / norm_rel).resolve()
             in_repo = abs_p.is_relative_to(repo_res)
             rel_posix = norm_rel if in_repo else str(abs_p)
@@ -784,7 +861,9 @@ def analyze(
                 continue
             added_lines = [txt for _, txt in added_by_file.get(tf, [])]
             removed_lines = removed_by_file.get(tf, [])
-            if added_lines or removed_lines:
+            if any(_strip_comments_from_line(ln).strip() for ln in added_lines) or any(
+                _strip_comments_from_line(ln).strip() for ln in removed_lines
+            ):
                 audited_text_test_files += 1
             add_a = count_assertions(added_lines, assert_matchers)
             rem_a = count_assertions(removed_lines, assert_matchers)
@@ -910,7 +989,7 @@ def analyze(
     )
     if assert_probe_unsatisfied and test_files and not no_hints:
         hints.append(
-            "`--test-glob` only matched binary or zero-line-diff file(s); `--assert` audited 0 text test lines (NOT CLEAN)."
+            "`--test-glob` only matched binary, blank/comment-only, or zero-line-diff file(s); `--assert` audited 0 text test lines (NOT CLEAN)."
         )
     if red_flags:
         status = "ATTENTION"

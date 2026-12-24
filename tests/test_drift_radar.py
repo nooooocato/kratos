@@ -441,6 +441,35 @@ class DriftRadarBacklogTests(unittest.TestCase):
             self.assertIsNone(bl["header_count"])
             self.assertFalse(bl["count_drift"])
 
+            # Date AFTER (`cap: 30`) or bare date without cap must NOT hijack cap as 2026/12
+            bl_after = (
+                "# Actionable Backlog (`cap: 30`) (2026/12)\n\n"
+                "| 优先级 | 待办事项 | 来源 |\n"
+                "| :--- | :--- | :--- |\n"
+                "| P1 | active 1 | a.py:1 |\n"
+            )
+            commit_file(repo, "kratos/BACKLOG.md", bl_after, "cap before date")
+            p4 = run_radar(repo, "--json")
+            self.assertEqual(p4.returncode, 0, p4.stderr)
+            b4 = json.loads(p4.stdout)["backlog"]
+            self.assertEqual(b4["cap"], 30)
+            self.assertIsNone(b4["header_count"])
+            self.assertFalse(b4["count_drift"])
+
+            bl_date_only = (
+                "# Actionable Backlog (2026/12)\n\n"
+                "| 优先级 | 待办事项 | 来源 |\n"
+                "| :--- | :--- | :--- |\n"
+                "| P1 | active 1 | a.py:1 |\n"
+            )
+            commit_file(repo, "kratos/BACKLOG.md", bl_date_only, "date only heading")
+            p5 = run_radar(repo, "--json")
+            self.assertEqual(p5.returncode, 0, p5.stderr)
+            b5 = json.loads(p5.stdout)["backlog"]
+            self.assertEqual(b5["cap"], 30)
+            self.assertIsNone(b5["header_count"])
+            self.assertFalse(b5["count_drift"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -87,7 +87,7 @@ MAX_REACHABLE_DOC_CHARS = 62_000
 
 _INLINE_OR_COMMENT_RE = re.compile(r"(`+)[^\n`]*?\1|<!--.*?-->", re.DOTALL)
 _PARAM_TAG_RE = re.compile(r"^\[(red_lock|checkpoint): (?:<[^>]+>|[0-9a-f]{7,40})\]$")
-_MERMAID_BLOCK_RE = re.compile(r"^```mermaid[ \t]*\r?\n(.*?)^```[ \t]*$", re.MULTILINE | re.DOTALL)
+_MERMAID_OPEN_RE = re.compile(r"^(`{3,})(?!.*`)[ \t]*mermaid\b|^((~{3,}))[ \t]*mermaid\b", re.IGNORECASE)
 _MODEL_TABLE_ROW_RE = re.compile(r"^\|\s*(?:~~)?\*\*([^*|]+?)\*\*(?:~~)?")
 _BROAD_MODEL_FAMILIES = frozenset({"Gemini", "Claude"})
 _GENERIC_MODEL_WORDS = frozenset({"Orchestrator"})
@@ -299,8 +299,41 @@ def extract_model_codenames(agy_models_text: str) -> list[str]:
 
 
 def extract_mermaid_blocks(readme_text: str) -> list[str]:
+    """Extract ```mermaid and ~~~mermaid blocks while ignoring HTML-commented blocks."""
     visible = strip_html_comments(readme_text)
-    return [m.group(1) for m in _MERMAID_BLOCK_RE.finditer(visible)]
+    blocks: list[str] = []
+    fence_char: str | None = None
+    fence_len = 0
+    in_mermaid = False
+    buf: list[str] = []
+    for line in visible.splitlines(keepends=True):
+        stripped = line.lstrip(" \t")
+        if fence_char is None:
+            m_merm = _MERMAID_OPEN_RE.match(stripped)
+            if m_merm:
+                tok = m_merm.group(1) or m_merm.group(2)
+                fence_char = tok[0]
+                fence_len = len(tok)
+                in_mermaid = True
+                buf = []
+                continue
+            m_any = re.match(r"^(`{3,})(?!.*`)|^(~{3,})", stripped)
+            if m_any:
+                tok = m_any.group(1) or m_any.group(2)
+                fence_char = tok[0]
+                fence_len = len(tok)
+                in_mermaid = False
+        else:
+            if re.match(rf"^{re.escape(fence_char)}{{{fence_len},}}[ \t]*\r?\n?$", stripped):
+                if in_mermaid:
+                    blocks.append("".join(buf))
+                fence_char = None
+                fence_len = 0
+                in_mermaid = False
+                buf = []
+            elif in_mermaid:
+                buf.append(line)
+    return blocks
 
 
 def normalized_char_count(text: str) -> int:
@@ -547,9 +580,9 @@ def analyze_plugin(
             for rel in live_docs:
                 if rel == models_rel:
                     continue
-                # Strip only frontmatter + HTML comments so fenced code blocks cannot hide model IDs
-                body_with_fences = strip_html_comments(strip_frontmatter(raw_docs[rel]))
-                hits = sorted({m.lower() for m in code_rx.findall(body_with_fences)})
+                # Scan full raw text (including YAML frontmatter & fenced code blocks; strip only HTML comments)
+                body_with_fm_and_fences = strip_html_comments(raw_docs[rel])
+                hits = sorted({m.lower() for m in code_rx.findall(body_with_fm_and_fences)})
                 if hits:
                     report.findings.append(
                         AuditFinding(

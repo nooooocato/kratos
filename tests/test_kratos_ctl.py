@@ -549,6 +549,100 @@ class KratosCtlTests(unittest.TestCase):
             self.assertEqual(p_dirty.returncode, 2, p_dirty.stdout + p_dirty.stderr)
             self.assertEqual(json.loads(p_dirty.stdout)["status"], "BLOCKED")
 
+    def test_pre_wave_test_dispute_passthrough_symlink_block_and_single_star_glob_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            commit_files(
+                repo,
+                {
+                    ".gitignore": ".work/\n",
+                    "AGENTS.md": "SAFE\n",
+                    "src/a.py": "def f(): return 1\n",
+                    "src/deep/vault.py": "SECRET = 1\n",
+                },
+                "base",
+            )
+            # 1. Legitimate [TEST_DISPUTE]: old_red locked tests/t.py, approved dispute revised tests/t.py
+            #    and appended new_red to plan.md while keeping old_red anchor per PROTOCOL.md §4.2.
+            old_red = commit_files(repo, {"tests/t.py": "assert 1 == 2\n"}, "old red")
+            new_red = commit_files(repo, {"tests/t.py": "assert 1 == 1\n"}, "test dispute revision")
+            pre_wave = commit_files(
+                repo,
+                {
+                    "kratos/tracks/t1/plan.md": (
+                        f"# Plan\n- `[red_lock: {old_red[:7]}]` `[red_lock: {new_red[:7]}]`\n"
+                    )
+                },
+                "record both anchors",
+            )
+            ok_shard = make_shard_commit(repo, pre_wave, "ok-impl", {"src/a.py": "def f(): return 2\n"}, "impl")
+            m_ok = write_manifest(root, "ok.json", [{"worker": "w1", "commit": ok_shard, "allow": ["src/*.py"]}])
+            p_pass = run_ctl(
+                repo,
+                "merge-wave",
+                "--wave",
+                "green",
+                "--manifest",
+                str(m_ok),
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--test-cmd",
+                f'"{sys.executable}" -B tests/t.py',
+                "--message",
+                "feat: pass after test dispute",
+                "--json",
+            )
+            self.assertEqual(p_pass.returncode, 0, p_pass.stdout + p_pass.stderr)
+            d_pass = json.loads(p_pass.stdout)
+            self.assertEqual(d_pass["status"], "PASS")
+            self.assertTrue(
+                any(n["file"] == "tests/t.py" for n in d_pass.get("pre_wave_locked_notices", [])),
+                d_pass,
+            )
+
+            # 2. Single-star `src/*.py` must NOT cross `/` into `src/deep/vault.py` (`src/**/*.py` required)
+            cur = run_git(repo, "rev-parse", "HEAD")
+            deep_shard = make_shard_commit(
+                repo, cur, "deep-edit", {"src/deep/vault.py": "SECRET = 999\n"}, "deep edit"
+            )
+            m_star = write_manifest(
+                root, "star.json", [{"worker": "w-deep", "commit": deep_shard, "allow": ["src/*.py"]}]
+            )
+            p_star = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_star), "--json")
+            self.assertEqual(p_star.returncode, 2, p_star.stdout + p_star.stderr)
+            self.assertEqual(
+                {v["code"] for v in json.loads(p_star.stdout)["violations"]}, {"OUT_OF_ALLOWLIST"}
+            )
+
+            # 3. Git symlink (mode 120000) pointing to ../AGENTS.md must be blocked as SYMLINK_FORBIDDEN
+            orig_branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+            run_git(repo, "checkout", "-b", "sym-shard", cur)
+            blob_oid = subprocess.run(
+                ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+                input="../AGENTS.md",
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=_clean_env(),
+                check=True,
+            ).stdout.strip()
+            run_git(repo, "update-index", "--add", "--cacheinfo", f"120000,{blob_oid},src/link_agents")
+            run_git(repo, "commit", "-m", "add symlink")
+            sym_sha = run_git(repo, "rev-parse", "HEAD")
+            run_git(repo, "checkout", orig_branch)
+
+            m_sym = write_manifest(
+                root, "sym.json", [{"worker": "w-sym", "commit": sym_sha, "allow": ["src/*"]}]
+            )
+            p_sym = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_sym), "--json")
+            self.assertEqual(p_sym.returncode, 2, p_sym.stdout + p_sym.stderr)
+            self.assertEqual(
+                {v["code"] for v in json.loads(p_sym.stdout)["violations"]}, {"SYMLINK_FORBIDDEN"}
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

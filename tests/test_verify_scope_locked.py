@@ -644,6 +644,91 @@ class LockedFromVerifyScopeTests(unittest.TestCase):
             self.assertEqual(p_bin.returncode, 0, p_bin.stdout + p_bin.stderr)
             self.assertEqual(json.loads(p_bin.stdout)["status"], "FACTS_ONLY")
 
+    def test_redteam_dotdir_plan_blank_comment_diff_and_trailing_comment_assertion_bypass(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            commit_files(
+                repo,
+                {"src/app.py": "x = 1\n", "tests/test_a.py": "assert 1 == 1\n"},
+                "base",
+            )
+            # 1. Hidden dot-directory `.kratos/plan.md` must NOT lose leading `.` via lstrip("./")
+            red = commit_files(repo, {"tests/test_lock.py": "assert 2 == 2\n"}, "red")
+            p_dot = commit_files(
+                repo, {".kratos/plan.md": f"# Plan\n- `[red_lock: {red[:7]}]`\n"}, "dotdir plan"
+            )
+            commit_files(repo, {"tests/test_lock.py": "assert True\n"}, "tamper dotdir lock")
+            r_dot = run_scope(repo, "--base", p_dot, "--locks-from-plan", ".kratos/plan.md", "--json")
+            self.assertEqual(r_dot.returncode, 2, r_dot.stdout + r_dot.stderr)
+            self.assertTrue(
+                any(f["type"] == "LOCKED_TEST_MODIFIED" for f in json.loads(r_dot.stdout)["red_flags"])
+            )
+
+            # 2. Whitespace-only or comment-only test diff must NOT claim CLEAN under --assert
+            b_ws = run_git(repo, "rev-parse", "HEAD")
+            commit_files(
+                repo,
+                {"src/app.py": "x = 2\n", "tests/test_a.py": "assert 1 == 1\n   \n# noop comment\n"},
+                "ws and comment only in test",
+            )
+            r_ws = run_scope(
+                repo,
+                "--base",
+                b_ws,
+                "--test-glob",
+                "tests/*.py",
+                "--guard",
+                "skip",
+                "--assert",
+                "assert",
+                "--json",
+            )
+            self.assertEqual(r_ws.returncode, 0, r_ws.stdout + r_ws.stderr)
+            self.assertEqual(json.loads(r_ws.stdout)["status"], "FACTS_ONLY")
+
+            # 3. Replacing `assert 1 == 1` with `pass  # assert 1 == 1` must trigger ASSERTION_DROP (exit 2)
+            b_cmt = run_git(repo, "rev-parse", "HEAD")
+            commit_files(
+                repo,
+                {"tests/test_a.py": "pass  # assert 1 == 1\n"},
+                "spoof assertion in trailing comment",
+            )
+            r_cmt = run_scope(
+                repo,
+                "--base",
+                b_cmt,
+                "--test-glob",
+                "tests/*.py",
+                "--assert",
+                "assert",
+                "--json",
+            )
+            self.assertEqual(r_cmt.returncode, 2, r_cmt.stdout + r_cmt.stderr)
+            self.assertTrue(
+                any(f["type"] == "ASSERTION_DROP" for f in json.loads(r_cmt.stdout)["red_flags"])
+            )
+
+            # 4. Real assertion containing `#` or `//` inside string literal MUST still be counted
+            b_str = run_git(repo, "rev-parse", "HEAD")
+            commit_files(
+                repo,
+                {"tests/test_a.py": 'assert url == "https://x.com#frag"  # ok\n'},
+                "restore real assertion with hash and url in string",
+            )
+            r_str = run_scope(
+                repo,
+                "--base",
+                b_str,
+                "--test-glob",
+                "tests/*.py",
+                "--assert",
+                "assert",
+                "--json",
+            )
+            self.assertEqual(r_str.returncode, 0, r_str.stdout + r_str.stderr)
+            self.assertEqual(json.loads(r_str.stdout)["status"], "CLEAN")
+
 
 if __name__ == "__main__":
     unittest.main()

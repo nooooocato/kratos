@@ -36,11 +36,10 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from locked_tests import collect_locked_files  # noqa: E402
+from locked_tests import _parse_nul_pairs, collect_locked_files  # noqa: E402
 from verify_scope import (  # noqa: E402
     HEX_SHA_RE,
     analyze as analyze_scope,
-    matches_any_glob,
     parse_plan_red_locks,
     run_git,
     split_lf_lines,
@@ -92,22 +91,60 @@ def is_governance_path(rel: str, extra_protected: set[str] | None = None) -> boo
     return False
 
 
-def _matches_strict_allowlist(rel: str, allow_globs: list[str]) -> bool:
-    """Path-anchored glob match: bare filenames only match at repo root (no cross-dir fallback)."""
-    import fnmatch
-    from verify_scope import _expand_double_star
+def _glob_to_regex(pattern: str) -> re.Pattern[str]:
+    """Compile path-anchored glob where `*`/`?` never cross `/` and `**` matches across dirs."""
+    out: list[str] = ["^"]
+    i = 0
+    n = len(pattern)
+    while i < n:
+        c = pattern[i]
+        if c == "*":
+            if i + 1 < n and pattern[i + 1] == "*":
+                if i + 2 < n and pattern[i + 2] == "/":
+                    out.append("(?:[^/]+/)*")
+                    i += 3
+                    continue
+                out.append(".*")
+                i += 2
+                continue
+            out.append("[^/]*")
+            i += 1
+        elif c == "?":
+            out.append("[^/]")
+            i += 1
+        elif c == "[":
+            j = i + 1
+            if j < n and pattern[j] in ("!", "^"):
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape(c))
+                i += 1
+            else:
+                body = pattern[i + 1 : j]
+                if body.startswith("!"):
+                    body = "^" + body[1:]
+                out.append(f"(?!/)([{body}])")
+                i = j + 1
+        else:
+            out.append(re.escape(c))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out))
 
+
+def _matches_strict_allowlist(rel: str, allow_globs: list[str]) -> bool:
+    """Path-anchored glob match: bare filenames stay at root, `*` never crosses `/` (use `**`)."""
     norm = _norm_repo_path(rel)
-    if os.name == "nt":
-        norm_cmp = norm.lower()
-    else:
-        norm_cmp = norm
+    norm_cmp = norm.lower() if os.name == "nt" else norm
     for g in allow_globs:
         ng = _norm_repo_path(g)
         ng_cmp = ng.lower() if os.name == "nt" else ng
-        for v in _expand_double_star(ng_cmp):
-            if fnmatch.fnmatchcase(norm_cmp, v):
-                return True
+        if _glob_to_regex(ng_cmp).match(norm_cmp):
+            return True
     return False
 
 
@@ -375,28 +412,43 @@ def _preflight_shards(
 
         diff_proc = run_git(
             repo,
-            ["diff", "--no-renames", "--name-status", f"{pre_sha}...{full_sha}"],
+            ["diff", "--no-renames", "--raw", "-z", f"{pre_sha}...{full_sha}"],
         )
         if diff_proc.returncode != 0:
             raise RuntimeError(
                 f"git diff {pre_sha[:12]}...{full_sha[:12]} failed for `{worker}`: {diff_proc.stderr.strip()}"
             )
-        touched: list[str] = []
-        for ln in split_lf_lines(diff_proc.stdout):
-            cols = ln.split("\t", 1)
-            if len(cols) == 2 and cols[1].strip():
-                touched.append(cols[1].strip().replace("\\", "/"))
+        touched_entries: list[tuple[str, str, str]] = []
+        for meta, raw_path in _parse_nul_pairs(diff_proc.stdout):
+            rel = _norm_repo_path(raw_path)
+            if not rel:
+                continue
+            parts = meta.split()
+            new_mode = parts[1] if len(parts) >= 2 else ""
+            status = parts[-1][:1] if parts else "M"
+            touched_entries.append((rel, new_mode, status))
 
-        if not touched:
+        if not touched_entries:
             violations.append(
                 {"worker": worker, "code": "EMPTY_SHARD", "detail": f"`{worker}` ({full_sha[:7]}) changed 0 files"}
             )
             continue
 
         locked_cmp = {p.lower() for p in locked_files} if os.name == "nt" else locked_files
-        for rel in touched:
+        touched: list[str] = []
+        for rel, new_mode, status in touched_entries:
+            touched.append(rel)
             rel_key = rel.lower() if os.name == "nt" else rel
-            if is_governance_path(rel, extra_protected):
+            if status != "D" and new_mode == "120000":
+                violations.append(
+                    {
+                        "worker": worker,
+                        "code": "SYMLINK_FORBIDDEN",
+                        "file": rel,
+                        "detail": f"`{worker}` added/modified git symlink `{rel}` (mode 120000 forbidden in wave shards)",
+                    }
+                )
+            elif is_governance_path(rel, extra_protected):
                 violations.append(
                     {
                         "worker": worker,
@@ -475,20 +527,34 @@ def _post_merge_path_audit(
     resolved_shards: list[dict],
     locked_files: set[str],
     extra_protected: set[str],
-) -> list[dict]:
-    """Re-verify actual `pre_sha..HEAD` changed paths after squash merges (defeats rename-following)."""
-    diff_proc = run_git(work_repo, ["diff", "--no-renames", "--name-only", f"{pre_sha}..HEAD"])
+) -> tuple[list[dict], set[str]]:
+    """Re-verify actual `pre_sha..HEAD` changed paths & modes after squash merges (defeats rename/symlink)."""
+    diff_proc = run_git(work_repo, ["diff", "--no-renames", "--raw", "-z", f"{pre_sha}..HEAD"])
     if diff_proc.returncode != 0:
-        return [{"worker": "(post-merge)", "code": "POST_MERGE_DIFF_ERROR", "detail": diff_proc.stderr.strip()}]
+        return [{"worker": "(post-merge)", "code": "POST_MERGE_DIFF_ERROR", "detail": diff_proc.stderr.strip()}], set()
     all_allows = [pat for s in resolved_shards for pat in s["allow"]]
     locked_cmp = {p.lower() for p in locked_files} if os.name == "nt" else locked_files
     violations: list[dict] = []
-    for raw in split_lf_lines(diff_proc.stdout):
+    changed_paths: set[str] = set()
+    for meta, raw in _parse_nul_pairs(diff_proc.stdout):
         rel = _norm_repo_path(raw)
         if not rel:
             continue
+        parts = meta.split()
+        new_mode = parts[1] if len(parts) >= 2 else ""
+        status = parts[-1][:1] if parts else "M"
         rel_key = rel.lower() if os.name == "nt" else rel
-        if is_governance_path(rel, extra_protected):
+        changed_paths.add(rel_key)
+        if status != "D" and new_mode == "120000":
+            violations.append(
+                {
+                    "worker": "(post-merge)",
+                    "code": "SYMLINK_FORBIDDEN",
+                    "file": rel,
+                    "detail": f"post-merge diff added/modified git symlink `{rel}` (mode 120000 forbidden)",
+                }
+            )
+        elif is_governance_path(rel, extra_protected):
             violations.append(
                 {
                     "worker": "(post-merge)",
@@ -515,7 +581,7 @@ def _post_merge_path_audit(
                     "detail": f"post-merge diff touched `{rel}` outside combined allowlist",
                 }
             )
-    return violations
+    return violations, changed_paths
 
 
 def _run_cmd_sequence(
@@ -637,7 +703,7 @@ def merge_wave(
             tree_oid = tree_proc.stdout.strip()
 
             if expected_tree_oid:
-                post_v = _post_merge_path_audit(
+                post_v, _ = _post_merge_path_audit(
                     wt_dir, pre_sha, resolved_shards, locked_files, extra_protected
                 )
                 if post_v:
@@ -686,7 +752,7 @@ def merge_wave(
                         ),
                     }
             else:
-                post_v = _post_merge_path_audit(
+                post_v, _ = _post_merge_path_audit(
                     wt_dir, pre_sha, resolved_shards, locked_files, extra_protected
                 )
                 if post_v:
@@ -794,7 +860,9 @@ def merge_wave(
             "conflict": conflict,
         }
 
-    post_v = _post_merge_path_audit(repo, pre_sha, resolved_shards, locked_files, extra_protected)
+    post_v, wave_changed = _post_merge_path_audit(
+        repo, pre_sha, resolved_shards, locked_files, extra_protected
+    )
     if post_v:
         rollback_wave(repo, pre_sha)
         return 2, {
@@ -805,6 +873,7 @@ def merge_wave(
             "violations": post_v,
         }
 
+    pre_wave_locked_notices: list[dict] = []
     if wave == "green" and (all_lock_refs or locks_from_plan):
         cur_head = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
         scope_rep = analyze_scope(
@@ -824,15 +893,31 @@ def merge_wave(
             locks_from_plan=locks_from_plan,
         )
         if scope_rep["red_flags"]:
-            rollback_wave(repo, pre_sha)
-            return 2, {
-                "action": "merge-wave",
-                "wave": "green",
-                "status": "BOUNCE",
-                "pre_wave": pre_sha[:12],
-                "reason": "verify_scope flagged locked-test or protocol-gate violation before build",
-                "red_flags": scope_rep["red_flags"],
-            }
+            blocking_flags: list[dict] = []
+            for rf in scope_rep["red_flags"]:
+                rf_file = _norm_repo_path(str(rf.get("file", "")))
+                rf_key = rf_file.lower() if os.name == "nt" else rf_file
+                rf_lock = str(rf.get("locked_from", "")).strip()
+                if rf.get("type") == "LOCKED_TEST_MODIFIED" and rf_file and rf_key not in wave_changed and rf_lock:
+                    # Confirm the modification genuinely pre-dated `<PRE_WAVE>` (e.g. approved `[TEST_DISPUTE]`)
+                    pre_diff = run_git(
+                        repo,
+                        ["diff", "--raw", "--no-renames", rf_lock, pre_sha, "--", rf_file],
+                    )
+                    if pre_diff.returncode == 0 and pre_diff.stdout.strip():
+                        pre_wave_locked_notices.append(rf)
+                        continue
+                blocking_flags.append(rf)
+            if blocking_flags:
+                rollback_wave(repo, pre_sha)
+                return 2, {
+                    "action": "merge-wave",
+                    "wave": "green",
+                    "status": "BOUNCE",
+                    "pre_wave": pre_sha[:12],
+                    "reason": "verify_scope flagged locked-test or protocol-gate violation before build",
+                    "red_flags": blocking_flags,
+                }
 
     all_cmds = [*lint_cmds, *test_cmds]
     cmds_ok, checks, cmd_log = _run_cmd_sequence(repo, all_cmds, timeout_sec, expect_nonzero=False)
@@ -871,7 +956,7 @@ def merge_wave(
         raise RuntimeError(f"final wave commit failed: {fin.stderr.strip()}")
     final_sha = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
 
-    return 0, {
+    res: dict = {
         "action": "merge-wave",
         "wave": wave,
         "status": "PASS",
@@ -881,6 +966,9 @@ def merge_wave(
         "checks": checks,
         "log_path": str(log_path) if log_path else None,
     }
+    if pre_wave_locked_notices:
+        res["pre_wave_locked_notices"] = pre_wave_locked_notices
+    return 0, res
 
 
 def render_summary(data: dict) -> str:
@@ -905,6 +993,12 @@ def render_summary(data: dict) -> str:
         lines.append(f"VIOLATION [{v['code']}]: {v['detail']}")
     for rf in data.get("red_flags", [])[:5]:
         lines.append(f"RED_FLAG [{rf['type']}]: {rf['detail']}")
+    if data.get("pre_wave_locked_notices"):
+        notice_files = sorted({str(n.get("file", "")) for n in data["pre_wave_locked_notices"] if n.get("file")})
+        lines.append(
+            f"PRE_WAVE_LOCKED_NOTICES ({len(notice_files)}): {', '.join(notice_files[:6])} "
+            "(pre-dated PRE_WAVE; verify [TEST_DISPUTE] / git notes in cold e2a-verifier)"
+        )
     if data.get("conflict"):
         c = data["conflict"]
         lines.append(

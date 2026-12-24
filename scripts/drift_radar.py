@@ -389,15 +389,22 @@ def scan_backlog_status(repo: Path) -> dict | None:
             continue  # Preserve in_table_body across standalone comments inside/around tables
         if not found_heading and vs.startswith("#"):
             found_heading = True
-            count_hits = list(BACKLOG_COUNT_RE.finditer(vs))
+            count_hits = [
+                m
+                for m in BACKLOG_COUNT_RE.finditer(vs)
+                if not (
+                    len(m.group(1)) == 4
+                    and 1900 <= int(m.group(1)) <= 2100
+                    and 1 <= int(m.group(2)) <= 12
+                )
+            ]
             cap_hits = list(BACKLOG_CAP_ONLY_RE.finditer(vs))
-            last_count = count_hits[-1] if count_hits else None
-            last_cap = cap_hits[-1] if cap_hits else None
-            if last_cap and (last_count is None or last_cap.end() >= last_count.end()):
-                cap = int(last_cap.group(1))
-            elif last_count:
-                header_count = int(last_count.group(1))
-                cap = int(last_count.group(2))
+            if cap_hits:
+                # Explicit `(cap: N)` / `(上限: N)` always takes precedence over ambiguous `(A/B)` ratios.
+                cap = int(cap_hits[-1].group(1))
+            elif count_hits:
+                header_count = int(count_hits[-1].group(1))
+                cap = int(count_hits[-1].group(2))
             in_table_body = False
             continue
         if vs.startswith("#") and seen_first_table:
