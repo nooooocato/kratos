@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import ast
 from dataclasses import dataclass, field
+import json
 from pathlib import Path
 import re
 
@@ -89,6 +90,14 @@ _INLINE_OR_COMMENT_RE = re.compile(r"(`+)[^\n`]*?\1|<!--.*?-->", re.DOTALL)
 _PARAM_TAG_RE = re.compile(r"^\[(red_lock|checkpoint): (?:<[^>]+>|[0-9a-f]{7,40})\]$")
 _MERMAID_OPEN_RE = re.compile(r"^(`{3,})(?!.*`)[ \t]*mermaid\b|^((~{3,}))[ \t]*mermaid\b", re.IGNORECASE)
 _MODEL_TABLE_ROW_RE = re.compile(r"^\|\s*(?:~~)?\*\*([^*|]+?)\*\*(?:~~)?")
+_HOOK_SCRIPT_REF_RE = re.compile(
+    r"""(?:^|[\s"'=;|&(])(?:\.[\\/]|(?:\$\{?PLUGIN_ROOT\}?|%PLUGIN_ROOT%)[\\/])?hooks[\\/]([A-Za-z0-9_./\\\-]+)"""
+)
+_PY3_FIRST_SEGMENT_RE = re.compile(r"""^(?:[("' ]*(?:/usr/bin/env\s+)?)python3\b""")
+_PY_SEGMENT_RE = re.compile(r"""^(?:[("' ]*(?:/usr/bin/env\s+)?)python\b""")
+_FLAT_HOOK_EVENTS = ("SessionStart", "PreInvocation", "PostInvocation", "Stop")
+_GROUPED_HOOK_EVENTS = ("PreToolUse", "PostToolUse")
+_ALLOWED_HOOK_SPEC_KEYS = frozenset({"enabled", *_FLAT_HOOK_EVENTS, *_GROUPED_HOOK_EVENTS})
 _BROAD_MODEL_FAMILIES = frozenset({"Gemini", "Claude"})
 _GENERIC_MODEL_WORDS = frozenset({"Orchestrator"})
 
@@ -656,6 +665,161 @@ def analyze_plugin(
                     f"{max_reachable_chars:,} (trim prose or explicitly update ceiling with human approval)"
                 ),
             )
+        )
+
+    # 9. Optional hooks.json wiring, Windows python3-stub order guard, and hooks/ orphan check
+    hooks_json_path = repo_root / "hooks.json"
+    hooks_dir = repo_root / "hooks"
+    hooks_dir_resolved = hooks_dir.resolve()
+    hook_all_files = (
+        sorted(
+            _rel(p, repo_root)
+            for p in hooks_dir.rglob("*")
+            if p.is_file() and "__pycache__" not in p.parts and p.suffix.lower() != ".pyc"
+        )
+        if hooks_dir.exists()
+        else []
+    )
+    hook_py_files = [p for p in hook_all_files if p.endswith(".py")]
+    direct_hook_scripts: set[str] = set()
+    if hooks_json_path.is_file():
+        try:
+            hooks_data = json.loads(hooks_json_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            report.findings.append(
+                AuditFinding("INVALID_HOOKS_JSON", "hooks.json", f"cannot parse JSON: {exc}")
+            )
+            hooks_data = None
+        if hooks_data is not None and not isinstance(hooks_data, dict):
+            report.findings.append(
+                AuditFinding("INVALID_HOOKS_JSON", "hooks.json", "top-level value must be a JSON object")
+            )
+            hooks_data = None
+        if isinstance(hooks_data, dict):
+            commands: list[str] = []
+
+            def _collect_handler(ctx: str, h: object) -> None:
+                if not isinstance(h, dict):
+                    report.findings.append(
+                        AuditFinding("INVALID_HOOKS_JSON", "hooks.json", f"`{ctx}` handler must be an object")
+                    )
+                    return
+                htype = h.get("type", "command")
+                if htype != "command":
+                    report.findings.append(
+                        AuditFinding("INVALID_HOOKS_JSON", "hooks.json", f"`{ctx}` unsupported handler type `{htype}`")
+                    )
+                    return
+                cmd_val = h.get("command")
+                if not isinstance(cmd_val, str) or not cmd_val.strip():
+                    report.findings.append(
+                        AuditFinding("INVALID_HOOKS_JSON", "hooks.json", f"`{ctx}` handler missing non-empty `command`")
+                    )
+                    return
+                commands.append(cmd_val)
+
+            for hook_name, spec in hooks_data.items():
+                if not isinstance(spec, dict):
+                    report.findings.append(
+                        AuditFinding("INVALID_HOOKS_JSON", "hooks.json", f"hook `{hook_name}` must be an object")
+                    )
+                    continue
+                for unknown_key in sorted(set(spec.keys()) - _ALLOWED_HOOK_SPEC_KEYS):
+                    report.findings.append(
+                        AuditFinding(
+                            "INVALID_HOOKS_JSON",
+                            "hooks.json",
+                            f"hook `{hook_name}` has unknown key `{unknown_key}`",
+                        )
+                    )
+                if "enabled" in spec and not isinstance(spec["enabled"], bool):
+                    report.findings.append(
+                        AuditFinding(
+                            "INVALID_HOOKS_JSON",
+                            "hooks.json",
+                            f"hook `{hook_name}.enabled` must be a boolean",
+                        )
+                    )
+                for ev in _FLAT_HOOK_EVENTS:
+                    handlers = spec.get(ev)
+                    if handlers is None:
+                        continue
+                    if not isinstance(handlers, list):
+                        report.findings.append(
+                            AuditFinding("INVALID_HOOKS_JSON", "hooks.json", f"`{hook_name}.{ev}` must be a list")
+                        )
+                        continue
+                    for h in handlers:
+                        _collect_handler(f"{hook_name}.{ev}", h)
+                for ev in _GROUPED_HOOK_EVENTS:
+                    groups = spec.get(ev)
+                    if groups is None:
+                        continue
+                    if not isinstance(groups, list):
+                        report.findings.append(
+                            AuditFinding("INVALID_HOOKS_JSON", "hooks.json", f"`{hook_name}.{ev}` must be a list")
+                        )
+                        continue
+                    for g in groups:
+                        if not isinstance(g, dict) or not isinstance(g.get("hooks"), list):
+                            report.findings.append(
+                                AuditFinding("INVALID_HOOKS_JSON", "hooks.json", f"`{hook_name}.{ev}` group missing `hooks` list")
+                            )
+                            continue
+                        if "matcher" in g and not isinstance(g["matcher"], str):
+                            report.findings.append(
+                                AuditFinding("INVALID_HOOKS_JSON", "hooks.json", f"`{hook_name}.{ev}` matcher must be a string")
+                            )
+                        for h in g["hooks"]:
+                            _collect_handler(f"{hook_name}.{ev}", h)
+
+            for cmd in commands:
+                parts = [p.strip() for p in cmd.split("||")]
+                if parts and _PY3_FIRST_SEGMENT_RE.match(parts[0]):
+                    report.findings.append(
+                        AuditFinding(
+                            "HOOK_PYTHON3_BEFORE_PYTHON",
+                            "hooks.json",
+                            f"`python3` leads command `{cmd}` (hits WindowsApps stub; put `python` first)",
+                        )
+                    )
+                for sub in _HOOK_SCRIPT_REF_RE.findall(cmd):
+                    cleaned_sub = sub.replace("\\", "/").rstrip("/.,;)\"'")
+                    if not cleaned_sub:
+                        report.findings.append(
+                            AuditFinding("BROKEN_HOOK_SCRIPT", "hooks.json", f"empty hook script path in `{cmd}`")
+                        )
+                        continue
+                    target = (hooks_dir / cleaned_sub).resolve()
+                    if not (
+                        hooks_dir.exists()
+                        and target.is_relative_to(hooks_dir_resolved)
+                        and target.is_file()
+                    ):
+                        report.findings.append(
+                            AuditFinding(
+                                "BROKEN_HOOK_SCRIPT",
+                                "hooks.json",
+                                f"missing or out-of-bounds hook script `hooks/{cleaned_sub}`",
+                            )
+                        )
+                    else:
+                        direct_hook_scripts.add(_rel(target, repo_root))
+
+    reachable_hook_scripts = set(direct_hook_scripts)
+    hook_queue = [s for s in direct_hook_scripts if s.endswith(".py")]
+    hook_by_stem = {Path(s).stem: s for s in hook_py_files}
+    while hook_queue:
+        cur = hook_queue.pop()
+        imports, _ = parse_script_ast(repo_root / cur)
+        for mod in imports:
+            target_mod = hook_by_stem.get(mod)
+            if target_mod and target_mod not in reachable_hook_scripts:
+                reachable_hook_scripts.add(target_mod)
+                hook_queue.append(target_mod)
+    for orphan_hook in sorted(set(hook_all_files) - reachable_hook_scripts):
+        report.findings.append(
+            AuditFinding("ORPHAN_HOOK_SCRIPT", orphan_hook, "not referenced by hooks.json or local hook imports")
         )
 
     return report

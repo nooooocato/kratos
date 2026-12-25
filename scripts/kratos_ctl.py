@@ -49,6 +49,8 @@ ROOT_GOVERNANCE_FILES: frozenset[str] = frozenset(
     {"agents.md", "protocol.md", "tracks.md", "backlog.md", "spec.md", "plan.md"}
 )
 TOKEN_RE = re.compile(r"^([0-9a-f]{40}):([0-9a-f]{16})$")
+RED_PENDING_REF_PREFIX = "refs/kratos/red-pending/"
+WINDOWS_BATCH_SUFFIXES: frozenset[str] = frozenset({".cmd", ".bat", ".btm"})
 
 
 class KratosCtlArgParser(argparse.ArgumentParser):
@@ -168,50 +170,257 @@ def get_dirty_paths(repo: Path, *, ignore_work_dir: bool = False) -> list[str]:
 def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
     try:
         if os.name == "nt":
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                capture_output=True,
-                timeout=10,
-                check=False,
-            )
+            if proc.poll() is None:
+                subprocess.run(
+                    ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                    capture_output=True,
+                    timeout=10,
+                    check=False,
+                )
         else:
             os.killpg(proc.pid, signal.SIGKILL)
-    except OSError:
+    except (OSError, subprocess.SubprocessError):
         try:
             proc.kill()
         except OSError:
             pass
 
 
+def _win32_create_kill_on_close_job() -> int | None:
+    """Create an anonymous Win32 Job Object with KILL_ON_JOB_CLOSE (kernel reaps whole tree, zero PID reuse)."""
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32.CreateJobObjectW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR]
+        kernel32.SetInformationJobObject.restype = wintypes.BOOL
+        kernel32.SetInformationJobObject.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+        kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+        class IO_COUNTERS(ctypes.Structure):
+            _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rt", "wt", "ot")]
+
+        class JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", ctypes.c_int64),
+                ("PerJobUserTimeLimit", ctypes.c_int64),
+                ("LimitFlags", wintypes.DWORD),
+                ("MinimumWorkingSetSize", ctypes.c_size_t),
+                ("MaximumWorkingSetSize", ctypes.c_size_t),
+                ("ActiveProcessLimit", wintypes.DWORD),
+                ("Affinity", ctypes.c_size_t),
+                ("PriorityClass", wintypes.DWORD),
+                ("SchedulingClass", wintypes.DWORD),
+            ]
+
+        class JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", JOBOBJECT_BASIC_LIMIT_INFORMATION),
+                ("IoInfo", IO_COUNTERS),
+                ("ProcessMemoryLimit", ctypes.c_size_t),
+                ("JobMemoryLimit", ctypes.c_size_t),
+                ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                ("PeakJobMemoryUsed", ctypes.c_size_t),
+            ]
+
+        job = kernel32.CreateJobObjectW(None, None)
+        if not job:
+            return None
+        info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+        info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        ok = kernel32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info))
+        if not ok:
+            kernel32.CloseHandle(job)
+            return None
+        return int(job)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _win32_assign_and_close_job(job: int | None, proc: subprocess.Popen[bytes] | None, *, close: bool) -> None:
+    if os.name != "nt" or not job:
+        return
+    try:
+        import ctypes
+
+        kernel32 = ctypes.windll.kernel32
+        if proc is not None and hasattr(proc, "_handle") and proc._handle:
+            kernel32.AssignProcessToJobObject(job, int(proc._handle))
+        if close:
+            kernel32.CloseHandle(job)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _build_command_env(env_overrides: dict[str, str | None] | None) -> dict[str, str] | None:
+    if not env_overrides:
+        return None
+    env = dict(os.environ)
+    for k, v in env_overrides.items():
+        if v is None:
+            if os.name == "nt":
+                for ek in [ek for ek in env if ek.lower() == k.lower()]:
+                    env.pop(ek, None)
+            else:
+                env.pop(k, None)
+        else:
+            env[k] = v
+    return env
+
+
+def _format_cmd_spec(spec: str | list[str]) -> str:
+    if isinstance(spec, str):
+        return spec
+    return " ".join(spec)
+
+
+def _resolve_win_exe_in_cwd(exe: str, cwd: Path, env: dict[str, str] | None) -> str:
+    """Resolve executable relative to `cwd` and merged `env['PATH']` (handles PATHEXT on Windows)."""
+    cleaned = exe.rstrip(" .")
+    if not cleaned:
+        raise RuntimeError(f"invalid empty executable path `{exe}` in manifest argv.")
+    if "::" in cleaned or (len(cleaned) > 2 and ":" in cleaned[2:]):
+        raise RuntimeError(f"NTFS alternate data stream path `{exe}` forbidden in manifest argv.")
+    path_str = None
+    if env is not None:
+        for k, v in env.items():
+            if k.lower() == "path":
+                path_str = v
+                break
+    # If exe contains path separators, resolve relative to `cwd` (never kratos_ctl's own CWD)
+    if "/" in cleaned or "\\" in cleaned:
+        cand = Path(cleaned)
+        if not cand.is_absolute():
+            cand = cwd / cand
+        if cand.is_file():
+            return str(cand)
+        pathext = (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";")
+        for ext in pathext:
+            if not ext:
+                continue
+            cand_ext = Path(str(cand) + ext)
+            if cand_ext.is_file():
+                return str(cand_ext)
+        return str(cand)
+    found = shutil.which(cleaned, path=path_str)
+    return found or cleaned
+
+
+def _prepare_argv_for_exec(
+    argv: list[str],
+    cwd: Path,
+    env_overrides: dict[str, str | None] | None = None,
+) -> list[str]:
+    if not argv or not isinstance(argv[0], str) or not argv[0].strip():
+        raise RuntimeError("empty argv command in manifest.")
+    if any("\x00" in a for a in argv):
+        raise RuntimeError("NUL byte forbidden in manifest argv.")
+    if os.name != "nt":
+        return list(argv)
+    raw_exe = argv[0]
+    if raw_exe != raw_exe.rstrip(" ."):
+        raise RuntimeError(
+            f"manifest argv[0] `{raw_exe}` has trailing space/dot (Win32 path normalization risk). "
+            "Next: remove trailing space/dot from executable path."
+        )
+    eff_env = _build_command_env(env_overrides)
+    resolved = _resolve_win_exe_in_cwd(raw_exe, cwd, eff_env)
+    suffix = Path(resolved).suffix.lower()
+    stem = Path(resolved).stem.lower()
+    if suffix in WINDOWS_BATCH_SUFFIXES or stem == "cmd":
+        raise RuntimeError(
+            f"manifest argv cannot safely invoke Windows batch wrapper / cmd.exe (`{resolved}`) "
+            "under shell=False (BatBadBut / cmd.exe quoting risk). "
+            "Next: pass `.cmd`/`.bat` tools (e.g. npm/npx/oxlint) as a plain string in manifest "
+            "`lint_cmds`/`test_cmds`, or invoke the underlying native `.exe` directly."
+        )
+    return [resolved, *argv[1:]]
+
+
+def _preflight_command_specs(
+    cwd: Path,
+    commands: list[str | list[str]],
+    env_overrides: dict[str, str | None] | None = None,
+) -> None:
+    """Validate all argv executables & env overrides BEFORE mutating worktree (no post-squash crash)."""
+    if env_overrides:
+        for k, v in env_overrides.items():
+            if "=" in k or "\x00" in k:
+                raise RuntimeError(f"invalid manifest env key `{k!r}` (cannot contain `=` or NUL).")
+            if v is not None and "\x00" in v:
+                raise RuntimeError(f"invalid manifest env value for `{k}` (cannot contain NUL).")
+    for cmd in commands:
+        if isinstance(cmd, list):
+            _prepare_argv_for_exec(cmd, cwd, env_overrides)
+
+
 def run_shell_command(
     cwd: Path,
-    command: str,
+    command: str | list[str],
     timeout_sec: int,
+    *,
+    env_overrides: dict[str, str | None] | None = None,
 ) -> tuple[int, str, bool]:
-    """Run shell command with cross-OS process-tree kill on timeout; returns (rc, output, timed_out)."""
+    """Run string (shell=True) or argv list (shell=False) with kernel Job Object / pgid tree reaping."""
+    use_shell = isinstance(command, str)
+    exec_target: str | list[str] = (
+        command if use_shell else _prepare_argv_for_exec(command, cwd, env_overrides)
+    )
     kwargs: dict = {
         "cwd": str(cwd),
-        "shell": True,
+        "shell": use_shell,
         "stdout": subprocess.PIPE,
         "stderr": subprocess.STDOUT,
     }
+    env = _build_command_env(env_overrides)
+    if env is not None:
+        kwargs["env"] = env
     if os.name == "nt":
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
 
-    proc = subprocess.Popen(command, **kwargs)
+    job = _win32_create_kill_on_close_job()
+    proc: subprocess.Popen[bytes] | None = None
     try:
-        out_bytes, _ = proc.communicate(timeout=timeout_sec)
-        return proc.returncode, out_bytes.decode("utf-8", errors="replace"), False
-    except subprocess.TimeoutExpired:
-        _kill_process_tree(proc)
         try:
-            out_bytes, _ = proc.communicate(timeout=5)
+            proc = subprocess.Popen(exec_target, **kwargs)
+        except OSError as exc:
+            cmd_disp = _format_cmd_spec(command)
+            return 127, f"[kratos_ctl] failed to spawn command `{cmd_disp}`: {exc}\n", False
+
+        _win32_assign_and_close_job(job, proc, close=False)
+        try:
+            out_bytes, _ = proc.communicate(timeout=timeout_sec)
+            return proc.returncode, out_bytes.decode("utf-8", errors="replace"), False
         except subprocess.TimeoutExpired:
-            out_bytes = b""
-        text = out_bytes.decode("utf-8", errors="replace")
-        return 124, f"{text}\n[kratos_ctl] command timed out after {timeout_sec}s: {command}\n", True
+            _kill_process_tree(proc)
+            try:
+                out_bytes, _ = proc.communicate(timeout=5)
+            except subprocess.TimeoutExpired:
+                out_bytes = b""
+            text = out_bytes.decode("utf-8", errors="replace")
+            cmd_disp = _format_cmd_spec(command)
+            return 124, f"{text}\n[kratos_ctl] command timed out after {timeout_sec}s: {cmd_disp}\n", True
+    finally:
+        # Closing Win32 Job Object kills ALL surviving child/grandchild processes atomically (zero PID reuse);
+        # on POSIX, killpg reaps the session group cleanly.
+        if os.name == "nt":
+            _win32_assign_and_close_job(job, None, close=True)
+        elif proc is not None:
+            _kill_process_tree(proc)
 
 
 def _write_log(repo: Path, prefix: str, body: str) -> Path:
@@ -230,6 +439,59 @@ def _tail_lines(text: str, limit: int = 10) -> list[str]:
 
 def _red_receipt_path(repo: Path, tree_oid: str) -> Path:
     return repo / ".work" / "integrator" / f"red-token-{tree_oid[:16]}.json"
+
+
+def _red_inflight_path(repo: Path) -> Path:
+    return repo / ".work" / "integrator" / "red-inflight.json"
+
+
+def _red_pending_ref(tree_oid: str) -> str:
+    return f"{RED_PENDING_REF_PREFIX}{tree_oid[:16]}"
+
+
+def _stable_hash(payload: object) -> str:
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _current_branch_name(repo: Path) -> str:
+    sym = run_git(repo, ["symbolic-ref", "--short", "HEAD"])
+    if sym.returncode == 0 and sym.stdout.strip():
+        return sym.stdout.strip()
+    return "HEAD"
+
+
+def _reattach_branch_if_needed(repo: Path, orig_branch: str) -> None:
+    if not orig_branch or orig_branch == "HEAD":
+        return
+    # Only re-attach when currently detached (NEVER force-switch away from another active branch).
+    if _current_branch_name(repo) != "HEAD":
+        return
+    for attempt in range(3):
+        chk = run_git(repo, ["checkout", "-f", orig_branch])
+        if chk.returncode == 0:
+            return
+        if attempt < 2:
+            time.sleep(0.3)
+    raise RuntimeError(
+        f"git checkout -f {orig_branch} failed while restoring branch after detached wave: "
+        f"{chk.stderr.strip()}"
+    )
+
+
+def _prune_pending_red_refs_for_pre_wave(repo: Path, pre_sha: str) -> None:
+    """Clean orphaned `refs/kratos/red-pending/*` whose commit parent is `pre_sha` (on explicit rollback)."""
+    ls = run_git(repo, ["for-each-ref", "--format=%(refname) %(objectname)", RED_PENDING_REF_PREFIX])
+    if ls.returncode != 0:
+        return
+    for ln in split_lf_lines(ls.stdout):
+        parts = ln.strip().split()
+        if len(parts) != 2:
+            continue
+        refname, oid = parts
+        par = run_git(repo, ["rev-list", "--parents", "-n", "1", oid])
+        if par.returncode == 0 and pre_sha in par.stdout.strip().split()[1:]:
+            run_git(repo, ["update-ref", "-d", refname])
 
 
 def _remove_squash_msg(repo: Path) -> bool:
@@ -255,8 +517,10 @@ def rollback_wave(
     *,
     rerun_cmd: str = "",
     timeout_sec: int = 300,
+    prune_pending_refs: bool = False,
 ) -> dict:
     """Idempotently reset repo to `<pre_wave>`, remove `SQUASH_MSG`, clean untracked except `.work/`."""
+    # Resolve --pre-wave and validate against red-inflight.json BEFORE mutating branch/worktree.
     rev = run_git(repo, ["rev-parse", "--verify", f"{pre_wave}^{{commit}}"])
     if rev.returncode != 0:
         raise RuntimeError(
@@ -264,6 +528,31 @@ def rollback_wave(
             "Next: pass a valid commit SHA from `git rev-parse HEAD`."
         )
     pre_sha = rev.stdout.strip()
+
+    inflight_p = _red_inflight_path(repo)
+    if inflight_p.is_file():
+        try:
+            inflight_data = json.loads(inflight_p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            inflight_data = {}
+        inf_pre = str(inflight_data.get("pre_wave", "")).strip()
+        if inf_pre and pre_sha != inf_pre:
+            raise RuntimeError(
+                f"--pre-wave `{pre_sha[:12]}` does not match interrupted RED_WAVE pre_wave `{inf_pre[:12]}` "
+                f"in `{inflight_p.relative_to(repo).as_posix()}`. "
+                f"Next: pass `--pre-wave {inf_pre}` to restore safely without advancing or rewinding branch history."
+            )
+        orig_branch = str(inflight_data.get("orig_branch", "")).strip()
+        cur_branch = _current_branch_name(repo)
+        if orig_branch and orig_branch != "HEAD":
+            if cur_branch == "HEAD":
+                _reattach_branch_if_needed(repo, orig_branch)
+            elif cur_branch != orig_branch:
+                raise RuntimeError(
+                    f"active branch `{cur_branch}` does not match interrupted RED_WAVE branch `{orig_branch}` "
+                    f"recorded in `{inflight_p.relative_to(repo).as_posix()}`. "
+                    f"Next: switch back to `{orig_branch}` or verify state before rollback."
+                )
 
     # Check SQUASH_MSG before reset (modern git reset --hard may remove it automatically) and
     # still unlink after reset so older git/abort states never leave it behind.
@@ -285,7 +574,14 @@ def rollback_wave(
         )
 
     removed_squash = _remove_squash_msg(repo) or removed_squash
-    clean_proc = run_git(repo, ["clean", "-fd", "-e", ".work/"])
+    clean_proc = None
+    for attempt in range(3):
+        clean_proc = run_git(repo, ["clean", "-fd", "-e", ".work/"])
+        if clean_proc.returncode == 0:
+            break
+        if attempt < 2:
+            time.sleep(0.3)
+    assert clean_proc is not None
     if clean_proc.returncode != 0:
         raise RuntimeError(f"git clean -fd -e .work/ failed: {clean_proc.stderr.strip()}")
 
@@ -295,6 +591,10 @@ def rollback_wave(
             f"worktree still dirty after rollback ({len(dirty)} item(s), e.g. {dirty[0]}). "
             "Next: inspect locked/permission-denied files manually."
         )
+
+    inflight_p.unlink(missing_ok=True)
+    if prune_pending_refs:
+        _prune_pending_red_refs_for_pre_wave(repo, pre_sha)
 
     result: dict = {
         "action": "rollback-wave",
@@ -318,7 +618,48 @@ def rollback_wave(
     return result
 
 
-def load_manifest(manifest_path: Path) -> list[dict]:
+def _parse_manifest_cmd_list(raw: object, field_name: str) -> list[str | list[str]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise RuntimeError(
+            f"manifest `{field_name}` must be a list of command strings or argv string arrays."
+        )
+    out: list[str | list[str]] = []
+    for idx, item in enumerate(raw):
+        if isinstance(item, str):
+            if not item.strip():
+                raise RuntimeError(f"manifest `{field_name}[{idx}]` must be a non-empty command string.")
+            out.append(item)
+        elif isinstance(item, list):
+            if not item or not all(isinstance(x, str) for x in item) or not item[0].strip():
+                raise RuntimeError(
+                    f"manifest `{field_name}[{idx}]` argv array must be a non-empty list of strings."
+                )
+            out.append(list(item))
+        else:
+            raise RuntimeError(
+                f"manifest `{field_name}[{idx}]` must be a command string or argv string array."
+            )
+    return out
+
+
+def _parse_manifest_env(raw: object) -> dict[str, str | None]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise RuntimeError("manifest `env` must be an object mapping variable names to strings or null.")
+    out: dict[str, str | None] = {}
+    for k, v in raw.items():
+        if not isinstance(k, str) or not k.strip():
+            raise RuntimeError("manifest `env` keys must be non-empty strings.")
+        if v is not None and not isinstance(v, str):
+            raise RuntimeError(f"manifest `env[{k!r}]` must be a string or null (to unset).")
+        out[k] = v
+    return out
+
+
+def load_manifest(manifest_path: Path) -> tuple[list[dict], dict]:
     if not manifest_path.is_file():
         raise RuntimeError(
             f"manifest file not found: {manifest_path}. Next: pass --manifest <path/to/manifest.json>."
@@ -357,12 +698,19 @@ def load_manifest(manifest_path: Path) -> list[dict]:
                 f"manifest shard `{worker}` must provide a non-empty string list `allow`."
             )
         parsed.append({"worker": worker, "commit": commit, "allow": [a.strip() for a in allow]})
-    return parsed
+
+    cfg = {
+        "lint_cmds": _parse_manifest_cmd_list(data.get("lint_cmds"), "lint_cmds"),
+        "test_cmds": _parse_manifest_cmd_list(data.get("test_cmds"), "test_cmds"),
+        "env": _parse_manifest_env(data.get("env")),
+    }
+    return parsed, cfg
 
 
-def _load_plan_lock_refs(repo: Path, plan_paths: list[str]) -> tuple[list[str], set[str]]:
+def _load_plan_lock_refs(repo: Path, plan_paths: list[str]) -> tuple[list[str], set[str], list[dict]]:
     refs: list[str] = []
     protected: set[str] = set()
+    malformed_violations: list[dict] = []
     repo_res = repo.resolve()
     for raw_p in plan_paths:
         p = Path(raw_p)
@@ -371,18 +719,27 @@ def _load_plan_lock_refs(repo: Path, plan_paths: list[str]) -> tuple[list[str], 
             raise RuntimeError(
                 f"plan file not found for --locks-from-plan '{raw_p}'. Next: pass a valid plan.md path."
             )
+        rel_label = abs_p.relative_to(repo_res).as_posix() if abs_p.is_relative_to(repo_res) else raw_p
         if abs_p.is_relative_to(repo_res):
-            protected.add(abs_p.relative_to(repo_res).as_posix())
+            protected.add(rel_label)
         shas, malformed = parse_plan_red_locks(abs_p.read_text(encoding="utf-8", errors="replace"))
         if malformed:
-            raise RuntimeError(
-                f"plan file '{raw_p}' contains malformed red-lock anchor(s): {malformed}. "
-                "Next: fix [red_lock: <7..40-hex-sha>] in plan.md before merging."
+            malformed_violations.append(
+                {
+                    "worker": "(plan)",
+                    "code": "MALFORMED_LOCK_ANCHOR",
+                    "file": rel_label,
+                    "detail": (
+                        f"`{rel_label}` contains malformed red-lock anchor(s): {malformed}. "
+                        "Omit `[red_lock: ...]` until RED_WAVE commits `<red_sha>`, "
+                        "or fix to `[red_lock: <7..40-hex-sha>]`."
+                    ),
+                }
             )
         for s in shas:
             if s not in refs:
                 refs.append(s)
-    return refs, protected
+    return refs, protected, malformed_violations
 
 
 def _preflight_shards(
@@ -586,21 +943,23 @@ def _post_merge_path_audit(
 
 def _run_cmd_sequence(
     cwd: Path,
-    commands: list[str],
+    commands: list[str | list[str]],
     timeout_sec: int,
     *,
     expect_nonzero: bool = False,
+    env_overrides: dict[str, str | None] | None = None,
 ) -> tuple[bool, list[dict], str]:
     checks: list[dict] = []
     log_chunks: list[str] = []
     all_ok = True
     for cmd in commands:
-        rc, out, timed_out = run_shell_command(cwd, cmd, timeout_sec)
+        cmd_disp = _format_cmd_spec(cmd)
+        rc, out, timed_out = run_shell_command(cwd, cmd, timeout_sec, env_overrides=env_overrides)
         passed = (rc != 0 and not timed_out) if expect_nonzero else (rc == 0 and not timed_out)
-        log_chunks.append(f"$ {cmd}\n[exit={rc} timed_out={timed_out}]\n{out}\n")
+        log_chunks.append(f"$ {cmd_disp}\n[exit={rc} timed_out={timed_out}]\n{out}\n")
         checks.append(
             {
-                "command": cmd,
+                "command": cmd_disp,
                 "exit_code": rc,
                 "timed_out": timed_out,
                 "expected": "non-zero" if expect_nonzero else "0",
@@ -629,11 +988,47 @@ def merge_wave(
 ) -> tuple[int, dict]:
     if wave not in {"skeleton", "red", "green"}:
         raise RuntimeError(f"invalid --wave '{wave}'. Next: use skeleton, red, or green.")
-    if wave == "red" and not confirm_token and not test_cmds:
+
+    shards, manifest_cfg = load_manifest(manifest_path)
+    if lint_cmds and manifest_cfg["lint_cmds"]:
         raise RuntimeError(
-            "red wave Run 1 requires at least one --test-cmd to verify failing assertions. "
-            "Next: pass --test-cmd <cmd> (and optional --lint-cmd <cmd>)."
+            "cannot combine CLI --lint-cmd with manifest `lint_cmds`. "
+            "Next: put lint commands in one place only (manifest `lint_cmds` preferred on Windows)."
         )
+    if test_cmds and manifest_cfg["test_cmds"]:
+        raise RuntimeError(
+            "cannot combine CLI --test-cmd with manifest `test_cmds`. "
+            "Next: put test commands in one place only (manifest `test_cmds` preferred on Windows)."
+        )
+    eff_lint_cmds: list[str | list[str]] = manifest_cfg["lint_cmds"] or list(lint_cmds)
+    eff_test_cmds: list[str | list[str]] = manifest_cfg["test_cmds"] or list(test_cmds)
+    eff_env: dict[str, str | None] = manifest_cfg["env"]
+
+    if wave == "red" and not confirm_token and not eff_test_cmds:
+        raise RuntimeError(
+            "red wave Run 1 requires at least one --test-cmd (or manifest `test_cmds`) to verify failing assertions. "
+            "Next: pass --test-cmd <cmd> or add `test_cmds` to manifest.json."
+        )
+
+    # Pre-validate all argv executables & env overrides BEFORE touching git worktree/HEAD.
+    _preflight_command_specs(repo, [*eff_lint_cmds, *eff_test_cmds], eff_env)
+
+    inflight_p = _red_inflight_path(repo)
+    if inflight_p.is_file():
+        try:
+            inf = json.loads(inflight_p.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            inf = {}
+        pre_hint = str(inf.get("pre_wave", "<PRE_WAVE>"))
+        return 2, {
+            "action": "merge-wave",
+            "wave": wave,
+            "status": "BLOCKED",
+            "reason": (
+                f"interrupted RED_WAVE left `{inflight_p.relative_to(repo).as_posix()}`; "
+                f"run `rollback-wave --pre-wave {pre_hint}` before merging"
+            ),
+        }
 
     dirty = get_dirty_paths(repo, ignore_work_dir=True)
     if dirty:
@@ -649,8 +1044,15 @@ def merge_wave(
         raise RuntimeError("HEAD is unborn. Next: create an initial commit first.")
     pre_sha = head_proc.stdout.strip()
 
-    shards = load_manifest(manifest_path)
-    plan_lock_refs, extra_protected = _load_plan_lock_refs(repo, locks_from_plan)
+    plan_lock_refs, extra_protected, plan_malformed = _load_plan_lock_refs(repo, locks_from_plan)
+    if plan_malformed:
+        return 2, {
+            "action": "merge-wave",
+            "wave": wave,
+            "status": "BOUNCE",
+            "pre_wave": pre_sha[:12],
+            "violations": plan_malformed,
+        }
     all_lock_refs = list(dict.fromkeys([*locked_from, *plan_lock_refs]))
     locked_files = collect_locked_files(repo, all_lock_refs, run_git) if all_lock_refs else set()
 
@@ -668,8 +1070,15 @@ def merge_wave(
 
     commit_msg = message.strip() or f"chore(kratos): merge {wave} wave ({len(resolved_shards)} shard(s))"
 
-    # RED WAVE: isolated detached worktree + 2-step cryptographic tree_oid token (never soils main HEAD)
+    # RED WAVE: in-place detached-HEAD trial (preserves .gitignore toolchains, NEVER moves branch ref)
+    # + refs/kratos/red-pending/* GC pin + manifest/locks/cmds-bound 2-step CONFIRM_TOKEN.
     if wave == "red":
+        manifest_hash = _stable_hash(
+            [(s["worker"], s["commit"], s["allow"]) for s in resolved_shards]
+        )
+        locks_hash = _stable_hash(sorted(all_lock_refs))
+        cmds_hash = _stable_hash({"lint": eff_lint_cmds, "test": eff_test_cmds, "env": eff_env})
+
         if confirm_token:
             tm = TOKEN_RE.match(confirm_token.strip())
             if not tm:
@@ -678,17 +1087,109 @@ def merge_wave(
                     "Next: run red wave without --confirm-token first and pass the emitted CONFIRM_TOKEN."
                 )
             expected_tree_oid = tm.group(1)
-        else:
-            expected_tree_oid = ""
+            receipt_p = _red_receipt_path(repo, expected_tree_oid)
+            if not receipt_p.is_file():
+                return 2, {
+                    "action": "merge-wave",
+                    "wave": "red",
+                    "status": "BOUNCE",
+                    "pre_wave": pre_sha[:12],
+                    "reason": (
+                        f"TOKEN_MISMATCH: missing Run 1 verification receipt for `{expected_tree_oid[:12]}`; "
+                        "re-run red wave without --confirm-token"
+                    ),
+                }
+            try:
+                receipt = json.loads(receipt_p.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                receipt = {}
+            log_file = Path(str(receipt.get("log_path", "")))
+            log_valid = (
+                log_file.is_file()
+                and hashlib.sha256(log_file.read_bytes()).hexdigest()[:16] == tm.group(2)
+            )
+            tree_chk = run_git(repo, ["cat-file", "-t", expected_tree_oid])
+            tree_valid = tree_chk.returncode == 0 and tree_chk.stdout.strip() == "tree"
+            cur_branch = _current_branch_name(repo)
+            branch_ok = (
+                not receipt.get("orig_branch")
+                or receipt.get("orig_branch") == cur_branch
+            )
+            # If Run 1 loaded commands from manifest.json, Step 2 must keep the same manifest commands;
+            # if Run 1 used CLI flags, Step 2 may omit CLI flags per integrator.md Step 2 contract.
+            cmds_from_manifest_r1 = bool(receipt.get("cmds_from_manifest"))
+            has_cmds_r2 = bool(eff_lint_cmds or eff_test_cmds or eff_env)
+            cmds_ok_step2 = (
+                (receipt.get("cmds_hash") == cmds_hash)
+                if (cmds_from_manifest_r1 or has_cmds_r2)
+                else True
+            )
+            if (
+                receipt.get("token") != confirm_token.strip()
+                or receipt.get("pre_wave") != pre_sha
+                or receipt.get("tree_oid") != expected_tree_oid
+                or receipt.get("manifest_hash") != manifest_hash
+                or receipt.get("locks_hash") != locks_hash
+                or not branch_ok
+                or not cmds_ok_step2
+                or not tree_valid
+                or not log_valid
+            ):
+                return 2, {
+                    "action": "merge-wave",
+                    "wave": "red",
+                    "status": "BOUNCE",
+                    "pre_wave": pre_sha[:12],
+                    "reason": (
+                        "TOKEN_MISMATCH: Run 1 receipt/manifest/locks/log/pre_wave check failed; "
+                        "re-run red wave without --confirm-token"
+                    ),
+                }
 
-        wt_root = repo / ".work" / "integrator"
-        wt_root.mkdir(parents=True, exist_ok=True)
-        wt_dir = wt_root / f"red-wt-{uuid.uuid4().hex[:8]}"
-        add_wt = run_git(repo, ["worktree", "add", "--detach", str(wt_dir), pre_sha])
-        if add_wt.returncode != 0:
-            raise RuntimeError(f"failed to create isolated red worktree: {add_wt.stderr.strip()}")
+            # Token & bindings verified -> atomically create single non-merge <red_sha> on main branch
+            ct_proc = run_git(repo, ["commit-tree", expected_tree_oid, "-p", pre_sha, "-m", commit_msg])
+            if ct_proc.returncode != 0:
+                raise RuntimeError(f"git commit-tree failed: {ct_proc.stderr.strip()}")
+            red_sha = ct_proc.stdout.strip()
+            rst = run_git(repo, ["reset", "--hard", red_sha])
+            if rst.returncode != 0:
+                rollback_wave(repo, pre_sha)
+                raise RuntimeError(f"git reset --hard {red_sha[:12]} failed: {rst.stderr.strip()}")
+            pending_ref = str(receipt.get("pending_ref", "")).strip() or _red_pending_ref(expected_tree_oid)
+            run_git(repo, ["update-ref", "-d", pending_ref])
+            receipt_p.unlink(missing_ok=True)
+            return 0, {
+                "action": "merge-wave",
+                "wave": "red",
+                "status": "PASS",
+                "pre_wave": pre_sha[:12],
+                "commit": red_sha[:7],
+                "commit_full": red_sha,
+                "locked_files": sorted({f for s in resolved_shards for f in s["files"]}),
+            }
+
+        # RED WAVE Run 1: detach HEAD so branch ref NEVER moves, run checks in-place (preserving
+        # .gitignore'd .venv/node_modules/web/dist/target), pin tree_oid ref, then always roll back.
+        orig_branch = _current_branch_name(repo)
+        inflight_p.parent.mkdir(parents=True, exist_ok=True)
+        inflight_p.write_text(
+            json.dumps(
+                {
+                    "wave": "red",
+                    "pre_wave": pre_sha,
+                    "orig_branch": orig_branch,
+                    "pid": os.getpid(),
+                },
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
         try:
-            ok_merge, conflict = _apply_shards_squash(wt_dir, resolved_shards)
+            det = run_git(repo, ["checkout", "--detach", pre_sha])
+            if det.returncode != 0:
+                raise RuntimeError(f"failed to detach HEAD for RED_WAVE trial: {det.stderr.strip()}")
+
+            ok_merge, conflict = _apply_shards_squash(repo, resolved_shards)
             if not ok_merge:
                 return 2, {
                     "action": "merge-wave",
@@ -697,264 +1198,219 @@ def merge_wave(
                     "pre_wave": pre_sha[:12],
                     "conflict": conflict,
                 }
-            tree_proc = run_git(wt_dir, ["rev-parse", "HEAD^{tree}"])
+            wip_head = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
+            tree_proc = run_git(repo, ["rev-parse", "HEAD^{tree}"])
             if tree_proc.returncode != 0:
                 raise RuntimeError(f"failed to read merged tree OID: {tree_proc.stderr.strip()}")
             tree_oid = tree_proc.stdout.strip()
 
-            if expected_tree_oid:
-                post_v, _ = _post_merge_path_audit(
-                    wt_dir, pre_sha, resolved_shards, locked_files, extra_protected
-                )
-                if post_v:
-                    return 2, {
-                        "action": "merge-wave",
-                        "wave": "red",
-                        "status": "BOUNCE",
-                        "pre_wave": pre_sha[:12],
-                        "violations": post_v,
-                    }
-                receipt_p = _red_receipt_path(repo, expected_tree_oid)
-                if tree_oid != expected_tree_oid or not receipt_p.is_file():
-                    return 2, {
-                        "action": "merge-wave",
-                        "wave": "red",
-                        "status": "BOUNCE",
-                        "pre_wave": pre_sha[:12],
-                        "reason": (
-                            f"TOKEN_MISMATCH: missing Run 1 verification receipt or tree `{tree_oid[:12]}` "
-                            f"!= confirmed `{expected_tree_oid[:12]}`; re-run red wave without --confirm-token"
-                        ),
-                    }
-                try:
-                    receipt = json.loads(receipt_p.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    receipt = {}
-                log_file = Path(str(receipt.get("log_path", "")))
-                log_valid = (
-                    log_file.is_file()
-                    and hashlib.sha256(log_file.read_bytes()).hexdigest()[:16] == tm.group(2)
-                )
-                if (
-                    receipt.get("token") != confirm_token.strip()
-                    or receipt.get("pre_wave") != pre_sha
-                    or receipt.get("tree_oid") != tree_oid
-                    or not log_valid
-                ):
-                    return 2, {
-                        "action": "merge-wave",
-                        "wave": "red",
-                        "status": "BOUNCE",
-                        "pre_wave": pre_sha[:12],
-                        "reason": (
-                            "TOKEN_MISMATCH: Run 1 receipt/log hash/pre_wave check failed; "
-                            "re-run red wave without --confirm-token"
-                        ),
-                    }
-            else:
-                post_v, _ = _post_merge_path_audit(
-                    wt_dir, pre_sha, resolved_shards, locked_files, extra_protected
-                )
-                if post_v:
-                    return 2, {
-                        "action": "merge-wave",
-                        "wave": "red",
-                        "status": "BOUNCE",
-                        "pre_wave": pre_sha[:12],
-                        "violations": post_v,
-                    }
-                lint_ok, lint_checks, lint_log = _run_cmd_sequence(
-                    wt_dir, lint_cmds, timeout_sec, expect_nonzero=False
-                )
-                if not lint_ok:
-                    log_path = _write_log(repo, "red-lint", lint_log)
-                    return 2, {
-                        "action": "merge-wave",
-                        "wave": "red",
-                        "status": "BOUNCE",
-                        "pre_wave": pre_sha[:12],
-                        "reason": "red wave failed static/lint gate (must be lint-clean before locking)",
-                        "checks": lint_checks,
-                        "log_path": str(log_path),
-                    }
-                test_ok, test_checks, test_log = _run_cmd_sequence(
-                    wt_dir, test_cmds, timeout_sec, expect_nonzero=True
-                )
-                full_log = f"{lint_log}\n{test_log}".strip()
-                log_path = _write_log(repo, "red-verify", full_log)
-                if not test_ok:
-                    return 2, {
-                        "action": "merge-wave",
-                        "wave": "red",
-                        "status": "BOUNCE",
-                        "pre_wave": pre_sha[:12],
-                        "reason": "red wave test exited 0 (unexpected green) or timed out",
-                        "checks": [*lint_checks, *test_checks],
-                        "log_path": str(log_path),
-                    }
-                log_hash = hashlib.sha256(log_path.read_bytes()).hexdigest()[:16]
-                token = f"{tree_oid}:{log_hash}"
-                receipt_p = _red_receipt_path(repo, tree_oid)
-                receipt_p.write_text(
-                    json.dumps(
-                        {
-                            "pre_wave": pre_sha,
-                            "tree_oid": tree_oid,
-                            "log_hash": log_hash,
-                            "log_path": str(log_path),
-                            "token": token,
-                        },
-                        indent=2,
-                    ),
-                    encoding="utf-8",
-                )
-                return 0, {
-                    "action": "merge-wave",
-                    "wave": "red",
-                    "status": "AWAITING_CONFIRM",
-                    "pre_wave": pre_sha[:12],
-                    "confirm_token": token,
-                    "locked_candidate_files": sorted({f for s in resolved_shards for f in s["files"]}),
-                    "checks": [*lint_checks, *test_checks],
-                    "log_path": str(log_path),
-                    "next": (
-                        "Inspect failure tail to verify real assertion/stub failure (not ImportError/syntax error), "
-                        f'then re-run with `--confirm-token {token} --message "<commit-msg>"` to commit `<red_sha>`.'
-                    ),
-                }
-        finally:
-            run_git(repo, ["worktree", "remove", "--force", str(wt_dir)])
-            if wt_dir.exists():
-                shutil.rmtree(wt_dir, ignore_errors=True)
-            run_git(repo, ["worktree", "prune"])
-
-        # Token verified -> atomically create single non-merge <red_sha> commit on main HEAD
-        ct_proc = run_git(repo, ["commit-tree", expected_tree_oid, "-p", pre_sha, "-m", commit_msg])
-        if ct_proc.returncode != 0:
-            raise RuntimeError(f"git commit-tree failed: {ct_proc.stderr.strip()}")
-        red_sha = ct_proc.stdout.strip()
-        rst = run_git(repo, ["reset", "--hard", red_sha])
-        if rst.returncode != 0:
-            rollback_wave(repo, pre_sha)
-            raise RuntimeError(f"git reset --hard {red_sha[:12]} failed: {rst.stderr.strip()}")
-        _red_receipt_path(repo, expected_tree_oid).unlink(missing_ok=True)
-        return 0, {
-            "action": "merge-wave",
-            "wave": "red",
-            "status": "PASS",
-            "pre_wave": pre_sha[:12],
-            "commit": red_sha[:7],
-            "commit_full": red_sha,
-            "locked_files": sorted({f for s in resolved_shards for f in s["files"]}),
-        }
-
-    # SKELETON & GREEN WAVES: single-lane merge on inherit worktree (reuses incremental build cache)
-    ok_merge, conflict = _apply_shards_squash(repo, resolved_shards)
-    if not ok_merge:
-        rollback_wave(repo, pre_sha)
-        return 2, {
-            "action": "merge-wave",
-            "wave": wave,
-            "status": "CONFLICT",
-            "pre_wave": pre_sha[:12],
-            "conflict": conflict,
-        }
-
-    post_v, wave_changed = _post_merge_path_audit(
-        repo, pre_sha, resolved_shards, locked_files, extra_protected
-    )
-    if post_v:
-        rollback_wave(repo, pre_sha)
-        return 2, {
-            "action": "merge-wave",
-            "wave": wave,
-            "status": "BOUNCE",
-            "pre_wave": pre_sha[:12],
-            "violations": post_v,
-        }
-
-    pre_wave_locked_notices: list[dict] = []
-    if wave == "green" and (all_lock_refs or locks_from_plan):
-        cur_head = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
-        scope_rep = analyze_scope(
-            repo=repo,
-            base_sha=pre_sha,
-            head_sha=cur_head,
-            worktree=False,
-            test_globs=[],
-            ignore_globs=[],
-            interactive_matchers=[],
-            guard_matchers=[],
-            assert_matchers=[],
-            locked_from_refs=locked_from,
-            max_lines=0,
-            no_hints=True,
-            no_fail=False,
-            locks_from_plan=locks_from_plan,
-        )
-        if scope_rep["red_flags"]:
-            blocking_flags: list[dict] = []
-            for rf in scope_rep["red_flags"]:
-                rf_file = _norm_repo_path(str(rf.get("file", "")))
-                rf_key = rf_file.lower() if os.name == "nt" else rf_file
-                rf_lock = str(rf.get("locked_from", "")).strip()
-                if rf.get("type") == "LOCKED_TEST_MODIFIED" and rf_file and rf_key not in wave_changed and rf_lock:
-                    # Confirm the modification genuinely pre-dated `<PRE_WAVE>` (e.g. approved `[TEST_DISPUTE]`)
-                    pre_diff = run_git(
-                        repo,
-                        ["diff", "--raw", "--no-renames", rf_lock, pre_sha, "--", rf_file],
-                    )
-                    if pre_diff.returncode == 0 and pre_diff.stdout.strip():
-                        pre_wave_locked_notices.append(rf)
-                        continue
-                blocking_flags.append(rf)
-            if blocking_flags:
-                rollback_wave(repo, pre_sha)
+            post_v, _ = _post_merge_path_audit(
+                repo, pre_sha, resolved_shards, locked_files, extra_protected
+            )
+            if post_v:
                 return 2, {
                     "action": "merge-wave",
-                    "wave": "green",
+                    "wave": "red",
                     "status": "BOUNCE",
                     "pre_wave": pre_sha[:12],
-                    "reason": "verify_scope flagged locked-test or protocol-gate violation before build",
-                    "red_flags": blocking_flags,
+                    "violations": post_v,
                 }
 
-    all_cmds = [*lint_cmds, *test_cmds]
-    cmds_ok, checks, cmd_log = _run_cmd_sequence(repo, all_cmds, timeout_sec, expect_nonzero=False)
-    log_path = _write_log(repo, wave, cmd_log) if all_cmds else None
-    if not cmds_ok:
-        rollback_wave(repo, pre_sha)
-        return 2, {
-            "action": "merge-wave",
-            "wave": wave,
-            "status": "BOUNCE",
-            "pre_wave": pre_sha[:12],
-            "reason": f"{wave} wave gate command failed (rolled back cleanly to {pre_sha[:12]})",
-            "checks": checks,
-            "log_path": str(log_path) if log_path else None,
-        }
+            lint_ok, lint_checks, lint_log = _run_cmd_sequence(
+                repo, eff_lint_cmds, timeout_sec, expect_nonzero=False, env_overrides=eff_env
+            )
+            if not lint_ok:
+                log_path = _write_log(repo, "red-lint", lint_log)
+                return 2, {
+                    "action": "merge-wave",
+                    "wave": "red",
+                    "status": "BOUNCE",
+                    "pre_wave": pre_sha[:12],
+                    "reason": "red wave failed static/lint gate (must be lint-clean before locking)",
+                    "checks": lint_checks,
+                    "log_path": str(log_path),
+                }
+            test_ok, test_checks, test_log = _run_cmd_sequence(
+                repo, eff_test_cmds, timeout_sec, expect_nonzero=True, env_overrides=eff_env
+            )
+            full_log = f"{lint_log}\n{test_log}".strip()
+            log_path = _write_log(repo, "red-verify", full_log)
+            if not test_ok:
+                return 2, {
+                    "action": "merge-wave",
+                    "wave": "red",
+                    "status": "BOUNCE",
+                    "pre_wave": pre_sha[:12],
+                    "reason": "red wave test exited 0 (unexpected green) or timed out",
+                    "checks": [*lint_checks, *test_checks],
+                    "log_path": str(log_path),
+                }
 
-    post_dirty = get_dirty_paths(repo, ignore_work_dir=True)
-    if post_dirty:
-        rollback_wave(repo, pre_sha)
-        return 2, {
-            "action": "merge-wave",
-            "wave": wave,
-            "status": "BOUNCE",
-            "pre_wave": pre_sha[:12],
-            "reason": f"gate commands left dirty worktree ({post_dirty[0]}); rolled back cleanly",
-            "log_path": str(log_path) if log_path else None,
-        }
+            pending_ref = _red_pending_ref(tree_oid)
+            pin = run_git(repo, ["update-ref", pending_ref, wip_head])
+            if pin.returncode != 0:
+                raise RuntimeError(f"failed to pin pending red ref `{pending_ref}`: {pin.stderr.strip()}")
+            log_hash = hashlib.sha256(log_path.read_bytes()).hexdigest()[:16]
+            token = f"{tree_oid}:{log_hash}"
+            receipt_p = _red_receipt_path(repo, tree_oid)
+            receipt_p.write_text(
+                json.dumps(
+                    {
+                        "pre_wave": pre_sha,
+                        "orig_branch": orig_branch,
+                        "tree_oid": tree_oid,
+                        "log_hash": log_hash,
+                        "log_path": str(log_path),
+                        "token": token,
+                        "manifest_hash": manifest_hash,
+                        "locks_hash": locks_hash,
+                        "cmds_hash": cmds_hash,
+                        "cmds_from_manifest": bool(
+                            manifest_cfg["lint_cmds"] or manifest_cfg["test_cmds"] or manifest_cfg["env"]
+                        ),
+                        "pending_ref": pending_ref,
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
+            )
+            return 0, {
+                "action": "merge-wave",
+                "wave": "red",
+                "status": "AWAITING_CONFIRM",
+                "pre_wave": pre_sha[:12],
+                "confirm_token": token,
+                "locked_candidate_files": sorted({f for s in resolved_shards for f in s["files"]}),
+                "checks": [*lint_checks, *test_checks],
+                "log_path": str(log_path),
+                "next": (
+                    "Inspect failure tail to verify real assertion/stub failure (not ImportError/syntax error), "
+                    f'then re-run with `--wave red --confirm-token {token} --message "<commit-msg>"` to commit `<red_sha>`.'
+                ),
+            }
+        finally:
+            rollback_wave(repo, pre_sha)
 
-    soft = run_git(repo, ["reset", "--soft", pre_sha])
-    if soft.returncode != 0:
-        rollback_wave(repo, pre_sha)
-        raise RuntimeError(f"git reset --soft {pre_sha[:12]} failed: {soft.stderr.strip()}")
-    fin = run_git(repo, ["commit", "-m", commit_msg])
-    if fin.returncode != 0:
-        rollback_wave(repo, pre_sha)
-        raise RuntimeError(f"final wave commit failed: {fin.stderr.strip()}")
-    final_sha = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
+    # SKELETON & GREEN WAVES: single-lane merge on inherit worktree (reuses incremental build cache),
+    # wrapped in try/except so any unexpected exception rolls back cleanly without leaving `wip:` on branch.
+    committed_final = False
+    try:
+        ok_merge, conflict = _apply_shards_squash(repo, resolved_shards)
+        if not ok_merge:
+            rollback_wave(repo, pre_sha)
+            return 2, {
+                "action": "merge-wave",
+                "wave": wave,
+                "status": "CONFLICT",
+                "pre_wave": pre_sha[:12],
+                "conflict": conflict,
+            }
+
+        post_v, wave_changed = _post_merge_path_audit(
+            repo, pre_sha, resolved_shards, locked_files, extra_protected
+        )
+        if post_v:
+            rollback_wave(repo, pre_sha)
+            return 2, {
+                "action": "merge-wave",
+                "wave": wave,
+                "status": "BOUNCE",
+                "pre_wave": pre_sha[:12],
+                "violations": post_v,
+            }
+
+        pre_wave_locked_notices: list[dict] = []
+        if wave == "green" and (all_lock_refs or locks_from_plan):
+            cur_head = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
+            scope_rep = analyze_scope(
+                repo=repo,
+                base_sha=pre_sha,
+                head_sha=cur_head,
+                worktree=False,
+                test_globs=[],
+                ignore_globs=[],
+                interactive_matchers=[],
+                guard_matchers=[],
+                assert_matchers=[],
+                locked_from_refs=locked_from,
+                max_lines=0,
+                no_hints=True,
+                no_fail=False,
+                locks_from_plan=locks_from_plan,
+            )
+            if scope_rep["red_flags"]:
+                blocking_flags: list[dict] = []
+                for rf in scope_rep["red_flags"]:
+                    rf_file = _norm_repo_path(str(rf.get("file", "")))
+                    rf_key = rf_file.lower() if os.name == "nt" else rf_file
+                    rf_lock = str(rf.get("locked_from", "")).strip()
+                    if rf.get("type") == "LOCKED_TEST_MODIFIED" and rf_file and rf_key not in wave_changed and rf_lock:
+                        # Confirm the modification genuinely pre-dated `<PRE_WAVE>` (e.g. approved `[TEST_DISPUTE]`)
+                        pre_diff = run_git(
+                            repo,
+                            ["diff", "--raw", "--no-renames", rf_lock, pre_sha, "--", rf_file],
+                        )
+                        if pre_diff.returncode == 0 and pre_diff.stdout.strip():
+                            pre_wave_locked_notices.append(rf)
+                            continue
+                    blocking_flags.append(rf)
+                if blocking_flags:
+                    rollback_wave(repo, pre_sha)
+                    return 2, {
+                        "action": "merge-wave",
+                        "wave": "green",
+                        "status": "BOUNCE",
+                        "pre_wave": pre_sha[:12],
+                        "reason": "verify_scope flagged locked-test or protocol-gate violation before build",
+                        "red_flags": blocking_flags,
+                    }
+
+        all_cmds: list[str | list[str]] = [*eff_lint_cmds, *eff_test_cmds]
+        cmds_ok, checks, cmd_log = _run_cmd_sequence(
+            repo, all_cmds, timeout_sec, expect_nonzero=False, env_overrides=eff_env
+        )
+        log_path = _write_log(repo, wave, cmd_log) if all_cmds else None
+        if not cmds_ok:
+            rollback_wave(repo, pre_sha)
+            return 2, {
+                "action": "merge-wave",
+                "wave": wave,
+                "status": "BOUNCE",
+                "pre_wave": pre_sha[:12],
+                "reason": f"{wave} wave gate command failed (rolled back cleanly to {pre_sha[:12]})",
+                "checks": checks,
+                "log_path": str(log_path) if log_path else None,
+            }
+
+        post_dirty = get_dirty_paths(repo, ignore_work_dir=True)
+        if post_dirty:
+            rollback_wave(repo, pre_sha)
+            return 2, {
+                "action": "merge-wave",
+                "wave": wave,
+                "status": "BOUNCE",
+                "pre_wave": pre_sha[:12],
+                "reason": f"gate commands left dirty worktree ({post_dirty[0]}); rolled back cleanly",
+                "log_path": str(log_path) if log_path else None,
+            }
+
+        soft = run_git(repo, ["reset", "--soft", pre_sha])
+        if soft.returncode != 0:
+            rollback_wave(repo, pre_sha)
+            raise RuntimeError(f"git reset --soft {pre_sha[:12]} failed: {soft.stderr.strip()}")
+        fin = run_git(repo, ["commit", "-m", commit_msg])
+        if fin.returncode != 0:
+            rollback_wave(repo, pre_sha)
+            raise RuntimeError(f"final wave commit failed: {fin.stderr.strip()}")
+        committed_final = True
+        final_sha = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
+    except BaseException:
+        if not committed_final:
+            try:
+                rollback_wave(repo, pre_sha)
+            except Exception:  # noqa: BLE001
+                pass
+        raise
 
     res: dict = {
         "action": "merge-wave",
@@ -1004,12 +1460,24 @@ def render_summary(data: dict) -> str:
         lines.append(
             f"CONFLICT: worker={c['worker']} commit={c['commit']} files={c.get('conflict_files', [])}"
         )
-    for chk in data.get("checks", [])[:4]:
+    checks_all = data.get("checks", [])
+    if len(checks_all) <= 4:
+        checks_to_show = checks_all
+        omitted_passing = 0
+    else:
+        must_show = [c for c in checks_all if (not c["passed"] or c["expected"] == "non-zero")]
+        passing_only = [c for c in checks_all if c["passed"] and c["expected"] != "non-zero"]
+        kept_passing = passing_only[:2]
+        omitted_passing = len(passing_only) - len(kept_passing)
+        checks_to_show = [*kept_passing, *must_show]
+    for chk in checks_to_show:
         state = "OK" if chk["passed"] else "FAIL"
         lines.append(f"CHECK [{state} exit={chk['exit_code']}]: {chk['command']}")
         if (not chk["passed"] or chk["expected"] == "non-zero") and chk.get("tail"):
             for tl in chk["tail"][-8:]:
                 lines.append(f"  | {tl[:140]}")
+    if omitted_passing > 0:
+        lines.append(f"CHECKS_OMITTED: {omitted_passing} additional passing check(s) (see LOG)")
     if data.get("pre_wave_check"):
         pw = data["pre_wave_check"]
         lines.append(f"PRE_WAVE_CHECK: {pw['result']} (exit={pw['exit_code']}) — {pw['command']}")
@@ -1064,6 +1532,7 @@ def main() -> int:
                 args.pre_wave,
                 rerun_cmd=args.rerun_cmd,
                 timeout_sec=args.timeout,
+                prune_pending_refs=True,
             )
             rc = 0
         else:

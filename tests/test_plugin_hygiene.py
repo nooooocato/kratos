@@ -477,6 +477,45 @@ class PluginWiringAnalyzerTddTests(unittest.TestCase):
         self.assertIn("neon", mf.detail)
         self.assertIn("opus", mf.detail)
 
+    def test_catches_broken_orphan_and_python3_first_hook_configs(self) -> None:
+        files = minimal_valid_plugin()
+        files["hooks/live.py"] = "import sys; sys.stdout.write('{}\\n')\n"
+        files["hooks/dead.py"] = "print('orphan')\n"
+        files["hooks/dead.sh"] = "echo orphan\n"
+        files["hooks.json"] = json.dumps({
+            "bad-hook": {
+                "enabled": "false",
+                "PreToolUes": [],
+                "PreInvocation": [
+                    {
+                        "type": "command",
+                        "command": "python3 -B -S ./hooks/live.py || python -B -S hooks\\missing.py",
+                    },
+                    {
+                        "type": "command",
+                        "command": 'python "$PLUGIN_ROOT/hooks/ghost.py" && python hooks/../scripts/tool.py',
+                    },
+                    {"type": "http", "command": "http://example.com"},
+                ],
+                "PreToolUse": [
+                    {
+                        "matcher": 123,
+                        "hooks": [
+                            {"type": "command", "command": "python3 -B -S hooks/live.py"},
+                        ],
+                    }
+                ],
+            }
+        })
+        report = self._run(files)
+        codes = finding_codes(report)
+        self.assertIn("INVALID_HOOKS_JSON", codes)
+        self.assertIn("HOOK_PYTHON3_BEFORE_PYTHON", codes)
+        broken = [f for f in report.findings if f.code == "BROKEN_HOOK_SCRIPT"]
+        self.assertEqual(len(broken), 3, broken)
+        orphans = {f.path for f in report.findings if f.code == "ORPHAN_HOOK_SCRIPT"}
+        self.assertEqual(orphans, {"hooks/dead.py", "hooks/dead.sh"})
+
 
 if __name__ == "__main__":
     if "--graph" in sys.argv:

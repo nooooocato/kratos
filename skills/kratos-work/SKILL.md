@@ -16,9 +16,9 @@ description: >-
 
 ## 2. 里程碑自治内循环
 - **并行与分档纪律**：
-  - 同 Phase 文件边界完全正交时，在已开启 `/swarm` 或经人类同意并过目 `分片/裁判 → 模型×档位` 配表（含「独立红锁 / 低风险直出」分流，HITL #2 已拍板则免复问，**事后重拆或降级高危分片须人类确认**；分档查 `agy-models.md`，未获点名禁派 Claude）后，可走 `/swarm`（**须先加载 `swarm-scheduler.md`**，单轨 `integrator.md` 合流）或仓外 `git worktree` 并行；有耦合或仅 1–2 小项坚决串行。
+  - 同 Phase 文件边界正交时，在已开 `/swarm` 或经人类同意并过目 `分片/裁判 → 模型×档位` 配表（含「独立红锁 / 低风险直出」分流，HITL #2 已拍板免复问，**事后重拆或降级高危分片须人类确认**；分档查 `agy-models.md`，未点名禁派 Claude）后，可走 `/swarm`（**须先加载 `swarm-scheduler.md`**，单轨 `integrator.md` 合流）或仓外 `git worktree` 并行；有耦合或仅 1–2 小项坚决串行。
   - **一文件一写手、禁并行写手碰治理文件**（`kratos/` 账本与仓根 `AGENTS.md`）；合入前禁 `kill`，退场无论成败清理隔离环境与临时分支。
-- **干净上下文透传**：子代理/`/swarm` 写手默认看不到本 Skill，派发 brief 须令其先读 `AGENTS.md` 与 `kratos/PROTOCOL.md §4`，写清目标 spec 锚点、文件白名单、验证边界（`/swarm` 写手附薄验证禁令与不可变 SHA 回传要求）与提交归属。
+- **干净上下文透传**：子代理/`/swarm` 写手不继承本 Skill，brief 须令先读 `AGENTS.md` 与 `kratos/PROTOCOL.md §4`，列明 spec 锚点、文件白名单、验证与提交归属（`/swarm` 附薄验证禁令、不可变 SHA、若 `swarm_wait` 须 `mentions_only=true` 且忽略非点名唤醒）。
 
 逐项推进待完成 Milestone（标 `[~]`）：
 1. **TDD 与断言锁**：按 `PROTOCOL.md §4` 跑红绿 TDD 并锁定既有断言；前置裁判命令或交互驱动落地可跑后立刻回写 `PROTOCOL.md §5`。

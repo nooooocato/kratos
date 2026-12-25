@@ -25,7 +25,7 @@ description: >-
 6. **外部裁判实跑与反作弊**：确认冷裁判实跑命中门禁、`git diff` 无擅改断言或 `PROTOCOL.md §5`、性能未在重校验层下测得；涉交互按 `e2a-verifier.md §3.2` 实测覆盖全部入口。**审查轮只取证入报告，禁边审边改码**。
 
 ## 2. 自治收尾、汇报与修复闭环
-- **审前零分叉自治收尾**（“仅审不改”或判 `Blocked` 跳过）：进 HITL #4 前，对冷审/试吃抓出的**本轨零取舍确定性手尾**（实现 Bug、`0`-caller 死桩、漏写断言、试吃 `[真 Bug]`），走下方 `Review Fixes` 独立提交收净并冷复验（上限 2 轮，未收敛回退坏补丁交拍板；试吃 `[真 Bug]` 补 E2E 回归断言）；**禁擅改公开契约、`product.md` 品味、`spec.md` 边界、多方案分叉、锁测、轨外代码或试吃 `[未定义 UB]`/`[体验摩擦]`**。
+- **审前零分叉自治收尾**（“仅审不改”或 `Blocked` 跳过）：进 HITL #4 前，对冷审/试吃抓出的**本轨零取舍确定性手尾**（实现 Bug、`0`-caller 死桩、漏写断言、试吃 `[真 Bug]`），走 `Review Fixes` 独立提交收净并冷复验（上限 2 轮，未收敛回退交拍板；`[真 Bug]` 补 E2E 断言）；**禁改契约、`product.md` 品味、`spec.md` 边界、多方案分叉、锁测、轨外码或 `[未定义 UB]`/`[体验摩擦]`**。
 - **两层汇报（顶层人话拍板面 + 下沉审计附录）**：存在同会话降级一律置顶 `[DEGRADED: same-session review]` / `[DEGRADED: same-session red tests]`；`HEAD` SHA、退出码、内部字段与详报路径统一下沉附录。
   - **顶层 · 人话拍板面（10 秒看懂并拍板）**：
     1. **大白话结论与变化**：标明 `Pass` / `Fail` / `Blocked`（未豁免缺陷、试吃 `[真 Bug]`、未决分叉或 `[CONTRACT_MUTATION]` 必为 `Fail`；仅未约定 `[未定义 UB]`/`[体验摩擦]` 不阻断 `Pass`，含未拍板项标 `Pass（含 N 项待拍板）`），概括变了什么、删/放弃了什么、收尾顺手修了什么。
@@ -39,7 +39,7 @@ description: >-
   - **下沉 · 审计附录**：全轨门禁与冷验总览、**自治收尾明账**（发现→commit SHA→冷复验）、可复查证据（`HEAD` SHA、命令/退出码、脱敏产物路径）、残留缺陷 `file:line`、轨外 `BACKLOG` 候选、归档代谢项与候选毕业 Skill 名。
 - **硬停顿（HITL #4）**：
   - 判 `Blocked` 时置顶标阻断并**禁给「放行归档」**，仅给：补齐门禁 / 补签 `L3` 放弃清单（`L0`/`L1` 不可豁免）/ 逻辑回滚。
-  - 其余情况给出处置选项（按拍板补修再验 / 仅审不改 / 逻辑回滚 / 放行归档；`Fail` 须修复、回滚或由人类明示豁免非契约/非门禁项；`[CONTRACT_MUTATION]` 须人类逐条亲核确认）并**立刻停等**——**须人类审阅本份最新报告后另轮明确放行（预授权不生效），此前禁执行 §3 归档或清 `.work/`**。
+  - 其余给出处置选项（按拍板补修再验 / 仅审不改 / 逻辑回滚 / 放行归档；`Fail` 须修、回滚或由人类明示豁免非契约/非门禁项；`[CONTRACT_MUTATION]` 须人类逐条亲核）并**立刻停等**——**须人类审阅本最新报告后另轮明确放行（预授权无效），此前禁执行 §3 归档或清 `.work/`**。
 - **「Review Fixes」TDD 纪律、大改分流与冷复验重停**：
   - **先红后绿修补**：涉业务行为、契约、权限、状态机或可测交互，**须先写失败复现/契约测试实跑见红再改码转绿**，在 commit 正文或 `plan.md` 留红灯命令与 1 行摘要（仅不影响交互可达性、操作语义与契约输出的纯视觉/措辞/注释微调豁免；涉高危契约/安全/持久化改动单提 `[red_lock]`；**模糊反馈不得直接弱化 `spec.md` 或动 `[red_lock]`**，仅人类明确改契约时同步改 `spec.md` 走 `[TEST_DISPUTE]` 触发 `[CONTRACT_MUTATION]`），独立提交不 `--amend`。
   - **大改防偷渡**：超出原 `spec.md` 边界的大改默认建议先归档再开短 Track；属**原 `spec.md` 欠账**严禁正常完结归档（追加正式 Phase 切回 `kratos-work`，或开接棒轨标 `Superseded` 结转且 `product.md` 禁写未达标能力，或人类签字削范围）。审后修复**累计 `> 2` 轮**或达跨模块重构体量强制回流。
@@ -51,7 +51,7 @@ description: >-
    - 本项目有效：派 `librarian.md`（按 `agy-models.md` 选低幻觉档）合入 `knowledge/`，仅刷新本轨触及的 `[Stale?]` 卡与旧 SOP；专有文档 SOP 入 `kratos/guides/` 挂 `AGENTS.md`（工具闭环入 `.agents/skills/`）；长期脚本从 `.work/tools/` 转正入 `scripts/`，清空 `.work/`。
    - 跨项目通用：人类同意毕业导出时，剥离私有假设提纯为独立 `<name>/SKILL.md`（参照 `agentic-core` 与 `skill-taste`）。
 3. **账本代谢**：按 `PROTOCOL.md §4` 守 `ACTIVE.md` 额度与 **Code Eats Prose**（机械化规则留待后续转 CI 再毕业，不在归档夹带业务码），并代谢 `BACKLOG.md`（删已解/过期项、补记近期延后项）。
-4. **搬移提交**：补齐 `plan.md` 终局摘要（含 `[checkpoint]` 与降级标签），将 `kratos/tracks/<id>/` 移入 `kratos/archive/<id>/`、更新 `tracks.md` 与 `archive/index.md`，提交 `chore(kratos): archive '<id>' and distill context`。
+4. **搬移提交**：补齐 `plan.md` 终局摘要（含 `[checkpoint]` 与降级标签），移入 `kratos/archive/<id>/`、更新 `tracks.md` 与 `archive/index.md`，提交 `chore(kratos): archive '<id>' and distill context`。归档后默认提醒开新窗接下轨（防多轨击穿长上下文缓存，过夜 `/goal` 除外）。
 
 ## 4. 干净逻辑回滚（按需触发）
 - 结合 `git log` 与 `plan.md` `[checkpoint]` 精准锁定提交范围（留意 rebase/merge 与后续依赖）。

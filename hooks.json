@@ -1,0 +1,24 @@
+{
+  "kratos-guard": {
+    "enabled": true,
+    "PreToolUse": [
+      {
+        "matcher": "invoke_subagent|swarm",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python -B -S hooks/kratos_hook.py || python3 -B -S hooks/kratos_hook.py || py -3 -B -S hooks/kratos_hook.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "python -B -S hooks/kratos_hook.py || python3 -B -S hooks/kratos_hook.py || py -3 -B -S hooks/kratos_hook.py",
+        "timeout": 5
+      }
+    ]
+  }
+}

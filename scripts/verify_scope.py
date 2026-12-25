@@ -502,6 +502,63 @@ def parse_plan_red_locks(text: str) -> tuple[list[str], list[str]]:
     return valid, malformed
 
 
+def _scan_plan_history_locks(
+    repo: Path,
+    base_sha: str,
+    target_rev: str,
+    git_path: str,
+    exclude_commit: str | None = None,
+) -> tuple[list[str], bool]:
+    """Scan `--follow` commit history of `git_path` across base..target (catches renames & mid-track delete)."""
+    log_range = target_rev if base_sha == EMPTY_TREE_SHA else f"{base_sha}..{target_rev}"
+    # Try `--follow` (follows renames/moves); also include case-insensitive pathspec fallback on Windows.
+    hist_proc = run_git(
+        repo,
+        ["log", "--follow", "-M10%", "--name-only", "--format=%x1e%H", log_range, "--", git_path],
+    )
+    entries: list[tuple[str, str]] = []
+    seen_pairs: set[tuple[str, str]] = set()
+    if hist_proc.returncode == 0:
+        for block in hist_proc.stdout.split("\x1e"):
+            lines = [ln.strip() for ln in split_lf_lines(block) if ln.strip()]
+            if len(lines) < 2:
+                continue
+            csha = lines[0]
+            hpath = lines[1].replace("\\", "/")
+            if (csha, hpath) not in seen_pairs:
+                seen_pairs.add((csha, hpath))
+                entries.append((csha, hpath))
+
+    # Case-only rename fallback (git `--follow` misses case-only renames when pathspec is case-sensitive)
+    icase_proc = run_git(
+        repo,
+        ["log", "--name-only", "--format=%x1e%H", log_range, "--", f":(icase){git_path}"],
+    )
+    if icase_proc.returncode == 0:
+        for block in icase_proc.stdout.split("\x1e"):
+            lines = [ln.strip() for ln in split_lf_lines(block) if ln.strip()]
+            if len(lines) < 2:
+                continue
+            csha = lines[0]
+            hpath = lines[1].replace("\\", "/")
+            if (csha, hpath) not in seen_pairs:
+                seen_pairs.add((csha, hpath))
+                entries.append((csha, hpath))
+
+    found_shas: list[str] = []
+    for csha, hpath in entries:
+        if exclude_commit and csha == exclude_commit:
+            continue
+        ctext, _ = _git_show_case_tolerant(repo, csha, hpath)
+        if ctext is None:
+            continue
+        cshas, _ = parse_plan_red_locks(ctext)
+        for c_lock in cshas:
+            if not _sha_present_in(c_lock, found_shas):
+                found_shas.append(c_lock)
+    return found_shas, bool(entries)
+
+
 def _sha_present_in(target: str, pool: list[str]) -> bool:
     t = target.lower()
     return any(p.startswith(t) or t.startswith(p) for p in pool)
@@ -559,10 +616,12 @@ def _resolve_plan_locks(
         plan_labels.append(rel_posix)
 
         base_text: str | None = None
+        base_rel = rel_posix
         if in_repo and base_sha != EMPTY_TREE_SHA:
-            base_text, _ = _git_show_case_tolerant(repo, base_sha, rel_posix)
+            base_text, base_rel = _git_show_case_tolerant(repo, base_sha, rel_posix)
 
         head_text: str | None = None
+        head_rel = rel_posix
         if worktree or not in_repo:
             if abs_p.is_file():
                 try:
@@ -570,11 +629,24 @@ def _resolve_plan_locks(
                 except OSError as exc:
                     raise RuntimeError(f"failed reading --locks-from-plan '{raw_p}': {exc}") from exc
         else:
-            head_text, _ = _git_show_case_tolerant(repo, head_sha, rel_posix)
+            head_text, head_rel = _git_show_case_tolerant(repo, head_sha, rel_posix)
+
+        target_rev = "HEAD" if worktree else head_sha
+        hist_shas: list[str] = []
+        existed_in_history = False
+        if in_repo:
+            git_path = head_rel if head_text is not None else base_rel
+            hist_shas, existed_in_history = _scan_plan_history_locks(
+                repo,
+                base_sha,
+                target_rev,
+                git_path,
+                exclude_commit=None if worktree else head_sha,
+            )
 
         if head_text is None:
-            if base_text is not None:
-                # Plan file existed at base_sha and was deleted in head/worktree: audit removed locks!
+            if base_text is not None or existed_in_history:
+                # Plan file existed at base_sha or in mid-track history and was deleted: audit removed locks!
                 head_text = ""
             else:
                 raise RuntimeError(
@@ -596,9 +668,18 @@ def _resolve_plan_locks(
             if not _sha_present_in(sha, discovered):
                 discovered.append(sha)
 
+        historical_shas: list[str] = []
         if base_text is not None:
             base_shas, _ = parse_plan_red_locks(base_text)
             for b_sha in base_shas:
+                if not _sha_present_in(b_sha, historical_shas):
+                    historical_shas.append(b_sha)
+        for c_lock in hist_shas:
+            if not _sha_present_in(c_lock, historical_shas):
+                historical_shas.append(c_lock)
+
+        if historical_shas:
+            for b_sha in historical_shas:
                 if not _sha_present_in(b_sha, head_shas):
                     flags.append(
                         {
@@ -611,7 +692,6 @@ def _resolve_plan_locks(
                             ),
                         }
                     )
-                    target_rev = "HEAD" if worktree else head_sha
                     anc = run_git(repo, ["merge-base", "--is-ancestor", b_sha, target_rev])
                     if anc.returncode == 0 and not _sha_present_in(b_sha, discovered):
                         discovered.append(b_sha)
@@ -925,9 +1005,11 @@ def analyze(
 
     oversized_files.sort(key=lambda x: -x["lines"])
 
+    auditing_live = worktree
     if not worktree:
         cur_head = run_git(repo, ["rev-parse", "--verify", "HEAD"])
         if cur_head.returncode == 0 and cur_head.stdout.strip() == head_sha:
+            auditing_live = True
             wt_st = run_git(repo, ["status", "--porcelain"])
             dirty_lines = [ln for ln in split_lf_lines(wt_st.stdout) if ln.strip()]
             if dirty_lines:
@@ -942,6 +1024,27 @@ def analyze(
                         ),
                     }
                 )
+
+    inflight_marker = repo / ".work" / "integrator" / "red-inflight.json"
+    if inflight_marker.is_file():
+        inf_pre = ""
+        try:
+            inf_pre = str(json.loads(inflight_marker.read_text(encoding="utf-8")).get("pre_wave", "")).strip()
+        except (OSError, json.JSONDecodeError):
+            inf_pre = ""
+        if auditing_live or (inf_pre and head_sha == inf_pre):
+            hint_sha = inf_pre or "<PRE_WAVE>"
+            red_flags.append(
+                {
+                    "type": "INFLIGHT_WAVE_LEFTOVER",
+                    "file": ".work/integrator/red-inflight.json",
+                    "line": None,
+                    "detail": (
+                        "interrupted `RED_WAVE` sentinel `.work/integrator/red-inflight.json` found; "
+                        f"run `kratos_ctl.py rollback-wave --pre-wave {hint_sha}` to restore branch & clean worktree before Pass"
+                    ),
+                }
+            )
 
     base_proto: str | None = None
     if base_sha != EMPTY_TREE_SHA:

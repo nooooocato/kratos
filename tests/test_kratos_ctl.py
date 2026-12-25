@@ -643,6 +643,285 @@ class KratosCtlTests(unittest.TestCase):
                 {v["code"] for v in json.loads(p_sym.stdout)["violations"]}, {"SYMLINK_FORBIDDEN"}
             )
 
+    def test_render_summary_never_hides_failing_fifth_or_later_check(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            base = commit_files(repo, {".gitignore": ".work/\n", "src/a.py": "x = 1\n"}, "base")
+            shard = make_shard_commit(repo, base, "s1", {"src/a.py": "x = 2\n"}, "edit")
+            m = root / "m.json"
+            ok_cmd = [sys.executable, "-B", "-c", "print('ok')"]
+            fail_cmd = [sys.executable, "-B", "-c", "import sys; print('BOOM_CHECK_6'); sys.exit(1)"]
+            m.write_text(
+                json.dumps(
+                    {
+                        "shards": [{"worker": "w1", "commit": shard, "allow": ["src/a.py"]}],
+                        "lint_cmds": [ok_cmd, ok_cmd, ok_cmd, ok_cmd, ok_cmd],
+                        "test_cmds": [fail_cmd],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m))
+            self.assertEqual(p.returncode, 2, p.stdout + p.stderr)
+            self.assertIn("CHECK [FAIL exit=1]", p.stdout)
+            self.assertIn("BOOM_CHECK_6", p.stdout)
+            self.assertIn("CHECKS_OMITTED: 3 additional passing check(s)", p.stdout)
+
+    def test_red_wave_preserves_gitignored_toolchains_pins_ref_and_recovers_from_sigkill_inflight(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            base = commit_files(
+                repo,
+                {
+                    ".gitignore": ".work/\n.venv/\nweb/dist/\n",
+                    "src/app.py": "def f(): raise NotImplementedError\n",
+                },
+                "base",
+            )
+            # Local gitignored toolchain/build artifacts (simulating .venv & Tauri web/dist)
+            (repo / ".venv" / "Scripts").mkdir(parents=True)
+            (repo / ".venv" / "Scripts" / "marker.txt").write_text("VENV_OK", encoding="utf-8")
+            (repo / "web" / "dist").mkdir(parents=True)
+            (repo / "web" / "dist" / "index.html").write_text("<h1>ok</h1>", encoding="utf-8")
+
+            red_shard = make_shard_commit(
+                repo,
+                base,
+                "red-1",
+                {
+                    "tests/test_app.py": (
+                        "from pathlib import Path\n"
+                        "assert Path('.venv/Scripts/marker.txt').is_file()\n"
+                        "assert Path('web/dist/index.html').is_file()\n"
+                        "import sys; sys.path.insert(0, 'src'); from app import f; assert f() == 1\n"
+                    )
+                },
+                "red test",
+            )
+            alt_shard = make_shard_commit(repo, base, "red-alt", {"tests/test_other.py": "assert False\n"}, "alt")
+            m = root / "red.json"
+            m.write_text(
+                json.dumps(
+                    {
+                        "shards": [{"worker": "rt", "commit": red_shard, "allow": ["tests/test_app.py"]}],
+                        "lint_cmds": [
+                            [
+                                sys.executable,
+                                "-B",
+                                "-c",
+                                "from pathlib import Path; import sys; "
+                                "sys.exit(0 if Path('.venv/Scripts/marker.txt').is_file() and Path('web/dist/index.html').is_file() else 1)",
+                            ]
+                        ],
+                        "test_cmds": [[sys.executable, "-B", "tests/test_app.py"]],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            orig_branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+
+            # Run 1 passes lint (proving .venv & web/dist visible!), returns AWAITING_CONFIRM,
+            # restores branch & clean worktree, preserves .gitignore dirs, and pins pending ref.
+            p1 = run_ctl(repo, "merge-wave", "--wave", "red", "--manifest", str(m), "--json")
+            self.assertEqual(p1.returncode, 0, p1.stdout + p1.stderr)
+            d1 = json.loads(p1.stdout)
+            self.assertEqual(d1["status"], "AWAITING_CONFIRM")
+            tok = d1["confirm_token"]
+            tree_oid = tok.split(":")[0]
+            self.assertEqual(run_git(repo, "rev-parse", "--abbrev-ref", "HEAD"), orig_branch)
+            self.assertEqual(run_git(repo, "rev-parse", "HEAD"), base)
+            self.assertEqual(run_git(repo, "status", "--porcelain"), "")
+            self.assertTrue((repo / ".venv" / "Scripts" / "marker.txt").is_file())
+            self.assertTrue((repo / "web" / "dist" / "index.html").is_file())
+            self.assertFalse((repo / ".work" / "integrator" / "red-inflight.json").exists())
+            # Pending GC-pin ref must exist
+            ref_chk = run_git(repo, "rev-parse", "--verify", f"refs/kratos/red-pending/{tree_oid[:16]}")
+            self.assertTrue(len(ref_chk) == 40)
+
+            # Red-team: tampering manifest shards on Step 2 must be rejected via manifest_hash binding!
+            m_tamper = write_manifest(
+                root, "red_tamper.json", [{"worker": "rt", "commit": alt_shard, "allow": ["tests/test_other.py"]}]
+            )
+            p_tamper = run_ctl(
+                repo, "merge-wave", "--wave", "red", "--manifest", str(m_tamper), "--confirm-token", tok, "--json"
+            )
+            self.assertEqual(p_tamper.returncode, 2, p_tamper.stdout + p_tamper.stderr)
+            self.assertIn("TOKEN_MISMATCH", p_tamper.stdout)
+
+            # Valid Step 2 commits single non-merge <red_sha> and deletes pending ref
+            p2 = run_ctl(
+                repo,
+                "merge-wave",
+                "--wave",
+                "red",
+                "--manifest",
+                str(m),
+                "--confirm-token",
+                tok,
+                "--message",
+                "test: lock red",
+                "--json",
+            )
+            self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
+            self.assertEqual(json.loads(p2.stdout)["status"], "PASS")
+            self.assertEqual(run_git(repo, "rev-parse", "--abbrev-ref", "HEAD"), orig_branch)
+            # Pending ref cleaned up
+            ref_gone = subprocess.run(
+                ["git", "-C", str(repo), "rev-parse", "--verify", f"refs/kratos/red-pending/{tree_oid[:16]}"],
+                capture_output=True,
+                text=True,
+                env=_clean_env(),
+            )
+            self.assertNotEqual(ref_gone.returncode, 0)
+
+            # Red-team PoC-1: simulate SIGKILL mid-Run-1 (detached HEAD + wip commit + red-inflight.json)
+            pre_crash = run_git(repo, "rev-parse", "HEAD")
+            run_git(repo, "checkout", "--detach", pre_crash)
+            commit_files(repo, {"tests/unverified.py": "assert False\n"}, "wip: crashed-red")
+            # Branch ref NEVER moved!
+            self.assertEqual(run_git(repo, "rev-parse", orig_branch), pre_crash)
+            inflight = repo / ".work" / "integrator" / "red-inflight.json"
+            inflight.parent.mkdir(parents=True, exist_ok=True)
+            inflight.write_text(
+                json.dumps({"wave": "red", "pre_wave": pre_crash, "orig_branch": orig_branch, "pid": 999999}),
+                encoding="utf-8",
+            )
+            # Next merge-wave MUST block exit 2 even though `git status --porcelain` is empty!
+            self.assertEqual(run_git(repo, "status", "--porcelain"), "")
+            p_blk = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_tamper), "--json")
+            self.assertEqual(p_blk.returncode, 2, p_blk.stdout + p_blk.stderr)
+            self.assertEqual(json.loads(p_blk.stdout)["status"], "BLOCKED")
+            self.assertIn("red-inflight.json", p_blk.stdout)
+
+            # rollback-wave with mismatched --pre-wave (e.g. `HEAD` on detached wip) MUST refuse!
+            p_bad_rec = run_ctl(repo, "rollback-wave", "--pre-wave", "HEAD")
+            self.assertEqual(p_bad_rec.returncode, 1)
+            self.assertEqual(run_git(repo, "rev-parse", orig_branch), pre_crash)
+
+            # rollback-wave cleanly re-attaches original branch, resets to pre_crash, and deletes sentinel
+            p_rec = run_ctl(repo, "rollback-wave", "--pre-wave", pre_crash, "--json")
+            self.assertEqual(p_rec.returncode, 0, p_rec.stdout + p_rec.stderr)
+            self.assertEqual(run_git(repo, "rev-parse", "--abbrev-ref", "HEAD"), orig_branch)
+            self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre_crash)
+            self.assertFalse(inflight.exists())
+            self.assertFalse((repo / "tests" / "unverified.py").exists())
+
+    def test_manifest_commands_env_unset_cli_mix_reject_and_pending_red_lock_bounce_exit_2(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            base = commit_files(
+                repo,
+                {
+                    ".gitignore": ".work/\n",
+                    "src/a.py": "x = 1\n",
+                    "kratos/tracks/t1/plan.md": "# Plan\n- [ ] M1 `[red_lock: pending]`\n",
+                },
+                "base",
+            )
+            shard = make_shard_commit(repo, base, "s1", {"src/a.py": "x = 2\n"}, "edit")
+
+            # 1. [red_lock: pending] in plan.md returns structured exit 2 BOUNCE (MALFORMED_LOCK_ANCHOR), not exit 1
+            m_plain = write_manifest(root, "plain.json", [{"worker": "w1", "commit": shard, "allow": ["src/a.py"]}])
+            p_pend = run_ctl(
+                repo,
+                "merge-wave",
+                "--wave",
+                "skeleton",
+                "--manifest",
+                str(m_plain),
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--json",
+            )
+            self.assertEqual(p_pend.returncode, 2, p_pend.stdout + p_pend.stderr)
+            d_pend = json.loads(p_pend.stdout)
+            self.assertEqual(d_pend["status"], "BOUNCE")
+            self.assertEqual(d_pend["violations"][0]["code"], "MALFORMED_LOCK_ANCHOR")
+
+            # 2. Manifest raw string + argv + env set/unset works seamlessly (zero shell escaping)
+            head_clean = commit_files(repo, {"kratos/tracks/t1/plan.md": "# Plan\n- [ ] M1\n"}, "clean plan")
+            shard2 = make_shard_commit(repo, head_clean, "s2", {"src/a.py": "x = 3\n"}, "edit2")
+            m_env = root / "env.json"
+            m_env.write_text(
+                json.dumps(
+                    {
+                        "shards": [{"worker": "w1", "commit": shard2, "allow": ["src/a.py"]}],
+                        "lint_cmds": [
+                            f'"{sys.executable}" -B -c "import os; assert os.environ.get(\'KRATOS_TEST_FLAG\') == \'yes\'"'
+                        ],
+                        "test_cmds": [
+                            [
+                                sys.executable,
+                                "-B",
+                                "-c",
+                                "import os; assert 'KRATOS_UNSET_VAR' not in os.environ; s = \"a'b\"; assert s == \"a'b\"",
+                            ]
+                        ],
+                        "env": {"KRATOS_TEST_FLAG": "yes", "KRATOS_UNSET_VAR": None},
+                    }
+                ),
+                encoding="utf-8",
+            )
+            # Mixing manifest lint_cmds with CLI --lint-cmd fails exit 1
+            p_mix = run_ctl(
+                repo,
+                "merge-wave",
+                "--wave",
+                "green",
+                "--manifest",
+                str(m_env),
+                "--lint-cmd",
+                "echo hi",
+            )
+            self.assertEqual(p_mix.returncode, 1)
+            self.assertIn("cannot combine", p_mix.stderr)
+
+            # Passing cleanly with env unset (even if parent env had KRATOS_UNSET_VAR=1)
+            env_with_var = dict(os.environ, KRATOS_UNSET_VAR="should_be_removed")
+            p_ok = subprocess.run(
+                [sys.executable, "-B", str(SCRIPT), "merge-wave", "--wave", "green", "--manifest", str(m_env), "--repo", str(repo), "--json"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                env=env_with_var,
+                check=False,
+            )
+            self.assertEqual(p_ok.returncode, 0, p_ok.stdout + p_ok.stderr)
+            self.assertEqual(json.loads(p_ok.stdout)["status"], "PASS")
+
+            # 3. Windows BatBadBut guard: manifest argv calling .cmd (even with trailing space/dot or relative cwd)
+            #    must fail exit 1 BEFORE touching HEAD (zero wip: leak on branch!)
+            if os.name == "nt":
+                cur = run_git(repo, "rev-parse", "HEAD")
+                shard3 = make_shard_commit(repo, cur, "s3", {"src/a.py": "x = 4\n"}, "edit3")
+                bat = root / "tool.cmd"
+                bat.write_text("@echo off\necho %*\n", encoding="utf-8")
+                for bad_exe in (str(bat), str(bat) + " ", str(bat) + "."):
+                    m_bat = root / "bat.json"
+                    m_bat.write_text(
+                        json.dumps(
+                            {
+                                "shards": [{"worker": "w1", "commit": shard3, "allow": ["src/a.py"]}],
+                                "lint_cmds": [[bad_exe, "a&calc"]],
+                            }
+                        ),
+                        encoding="utf-8",
+                    )
+                    p_bat = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_bat))
+                    self.assertEqual(p_bat.returncode, 1, bad_exe)
+                    # Branch HEAD MUST NOT have moved to a dirty `wip:` commit!
+                    self.assertEqual(run_git(repo, "rev-parse", "HEAD"), cur)
+                    self.assertEqual(run_git(repo, "status", "--porcelain"), "")
+
 
 if __name__ == "__main__":
     unittest.main()

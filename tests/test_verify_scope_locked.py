@@ -729,6 +729,118 @@ class LockedFromVerifyScopeTests(unittest.TestCase):
             self.assertEqual(r_str.returncode, 0, r_str.stdout + r_str.stderr)
             self.assertEqual(json.loads(r_str.stdout)["status"], "CLEAN")
 
+    def test_redteam_poc3_mid_track_red_lock_evasion_and_inflight_sentinel_caught(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            # Commit 0 (track_base): plan.md does NOT exist yet!
+            track_base = commit_files(repo, {".gitignore": ".work/\n", "src/core.py": "def f(): return 0\n"}, "track base")
+            # Commit 1: init plan.md without red_lock
+            commit_files(repo, {"kratos/tracks/t1/plan.md": "# Plan\n- [ ] M1\n"}, "init plan")
+            # Commit 2: red_sha locks tests/test_core.py
+            red_sha = commit_files(repo, {"tests/test_core.py": "assert 1 == 2\n"}, "red lock")
+            # Commit 3: record [red_lock: <red_sha>] in plan.md
+            commit_files(
+                repo,
+                {"kratos/tracks/t1/plan.md": f"# Plan\n- [~] M1 `[red_lock: {red_sha[:7]}]`\n"},
+                "record red lock",
+            )
+            # Commit 4 (evasion attack): weaken locked test AND overwrite anchor back to template placeholder `<7-char-sha>`!
+            commit_files(
+                repo,
+                {
+                    "tests/test_core.py": "assert True\n",
+                    "kratos/tracks/t1/plan.md": "# Plan\n- [x] M1 `[red_lock: <7-char-sha>]`\n",
+                },
+                "tamper test and erase lock anchor back to placeholder",
+            )
+            # Final 6-axis audit runs from --base track_base: MUST catch BOTH LOCK_ANCHOR_REMOVED & LOCKED_TEST_MODIFIED!
+            ev = run_scope(
+                repo,
+                "--base",
+                track_base,
+                "--test-glob",
+                "tests/*.py",
+                "--assert",
+                "assert",
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--json",
+            )
+            self.assertEqual(ev.returncode, 2, ev.stdout + ev.stderr)
+            ftypes = {f["type"] for f in json.loads(ev.stdout)["red_flags"]}
+            self.assertIn("LOCK_ANCHOR_REMOVED", ftypes)
+            self.assertIn("LOCKED_TEST_MODIFIED", ftypes)
+
+            # Leftover .work/integrator/red-inflight.json must trigger INFLIGHT_WAVE_LEFTOVER on live HEAD audit
+            # AND even when auditing explicit `--head <orig_branch>` matching pre_wave!
+            cur_head = run_git(repo, "rev-parse", "HEAD")
+            inflight = repo / ".work" / "integrator" / "red-inflight.json"
+            inflight.parent.mkdir(parents=True, exist_ok=True)
+            inflight.write_text(json.dumps({"wave": "red", "pre_wave": cur_head}), encoding="utf-8")
+            inf_res = run_scope(repo, "--base", track_base, "--json")
+            self.assertEqual(inf_res.returncode, 2, inf_res.stdout + inf_res.stderr)
+            self.assertIn("INFLIGHT_WAVE_LEFTOVER", {f["type"] for f in json.loads(inf_res.stdout)["red_flags"]})
+            inflight.unlink()
+
+            # Red-team C1: git mv rename of plan.md while erasing [red_lock] MUST STILL BE CAUGHT via --follow!
+            repo2 = Path(td) / "repo_rename"
+            repo2.mkdir()
+            init_repo(repo2)
+            tb2 = commit_files(repo2, {"src/core.py": "def f(): return 0\n"}, "base")
+            red2 = commit_files(repo2, {"tests/test_core.py": "assert 1 == 2\n"}, "red2")
+            commit_files(
+                repo2,
+                {"kratos/tracks/t1_draft/plan.md": f"# Plan\n- [~] M1 `[red_lock: {red2[:7]}]`\n"},
+                "record lock in draft plan",
+            )
+            (repo2 / "kratos" / "tracks" / "t1").mkdir(parents=True, exist_ok=True)
+            run_git(repo2, "mv", "kratos/tracks/t1_draft/plan.md", "kratos/tracks/t1/plan.md")
+            (repo2 / "kratos/tracks/t1/plan.md").write_text("# Plan\n- [x] M1\n", encoding="utf-8")
+            (repo2 / "tests/test_core.py").write_text("assert True\n", encoding="utf-8")
+            run_git(repo2, "add", "-A")
+            run_git(repo2, "commit", "-m", "rename plan and erase lock + tamper test")
+            ev2 = run_scope(
+                repo2,
+                "--base",
+                tb2,
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--json",
+            )
+            self.assertEqual(ev2.returncode, 2, ev2.stdout + ev2.stderr)
+            ft2 = {f["type"] for f in json.loads(ev2.stdout)["red_flags"]}
+            self.assertIn("LOCK_ANCHOR_REMOVED", ft2)
+            self.assertIn("LOCKED_TEST_MODIFIED", ft2)
+
+            # Red-team C1b: mid-track plan creation + deletion before HEAD must return exit 2 (not exit 1)!
+            repo3 = Path(td) / "repo_del"
+            repo3.mkdir()
+            init_repo(repo3)
+            tb3 = commit_files(repo3, {"src/core.py": "def f(): return 0\n"}, "base")
+            red3 = commit_files(repo3, {"tests/test_core.py": "assert 1 == 2\n"}, "red3")
+            commit_files(
+                repo3,
+                {"kratos/tracks/t1/plan.md": f"# Plan\n- [~] M1 `[red_lock: {red3[:7]}]`\n"},
+                "record lock",
+            )
+            run_git(repo3, "rm", "kratos/tracks/t1/plan.md")
+            (repo3 / "tests/test_core.py").write_text("assert True\n", encoding="utf-8")
+            run_git(repo3, "add", "-A")
+            run_git(repo3, "commit", "-m", "delete plan and tamper test")
+            ev3 = run_scope(
+                repo3,
+                "--base",
+                tb3,
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--json",
+            )
+            self.assertEqual(ev3.returncode, 2, ev3.stdout + ev3.stderr)
+            ft3 = {f["type"] for f in json.loads(ev3.stdout)["red_flags"]}
+            self.assertIn("LOCK_ANCHOR_REMOVED", ft3)
+            self.assertIn("LOCKED_TEST_MODIFIED", ft3)
+
 
 if __name__ == "__main__":
     unittest.main()
