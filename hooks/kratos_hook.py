@@ -8,7 +8,7 @@ Guards (active ONLY in workspaces containing `kratos/PROTOCOL.md`, strict fail-o
    when caller runs on a flagship tier (explicit flagship model names are allowed).
 3. PreInvocation (root coordinator only): backward tail-read of `transcriptPath` with a
    `CHECKPOINT` compaction barrier and per-conversation hysteresis state file (`<150K`
-   reset, `200K` soft / `300K` strong reminders) to curb >200K cache-cliff re-billing.
+   reset, `250K` soft / `350K` strong reminders) to curb >250K cache-cliff re-billing.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ _HEAD_SCAN_BYTES = 65536
 _TAIL_CHUNK = 65536
 _TAIL_MAX_SCAN = 512 * 1024
 _CLEAR_BELOW_TOKENS = 150_000
-_THRESHOLDS_K: tuple[int, ...] = (200, 300)
+_THRESHOLDS_K: tuple[int, ...] = (250, 350)
 
 _FLAGSHIP_MODEL_RE = re.compile(
     r"(?:neon[\W_]*xhigh|carbon[\W_]*high|"
@@ -317,26 +317,26 @@ def handle_pre_invocation(payload: dict) -> dict:
         return {}
 
     approx_k = tokens // 1000
-    if top_k >= 300:
+    if top_k >= 350:
         user_md = (
             f"⚠️ **Kratos Odometer**: Context reached **~{approx_k}K** tokens "
             "(nearing 500K auto-compaction). Recommend `/compact` or a fresh window "
             "after the current milestone."
         )
         sys_msg = (
-            f"[kratos-odometer] Context ~{approx_k}K tokens (>=300K, nearing 500K "
+            f"[kratos-odometer] Context ~{approx_k}K tokens (>=350K, nearing 500K "
             "auto-compaction). Do not expand scope or start another Track in this "
             "window; wrap up the current milestone and advise /compact or a fresh window."
         )
     else:
         user_md = (
             f"⏱️ **Kratos Odometer**: Context reached **~{approx_k}K** tokens "
-            "(cache-eviction cliffs & per-turn cost steepen past 200K). Consider "
+            "(cache-eviction cliffs & per-turn cost steepen past 250K). Consider "
             "`/compact` or a fresh window at the next milestone / after archiving."
         )
         sys_msg = (
-            f"[kratos-odometer] Context ~{approx_k}K tokens (>=200K). Cache-eviction "
-            "cliffs steepen past 200K; finish the current milestone cleanly and remind "
+            f"[kratos-odometer] Context ~{approx_k}K tokens (>=250K). Cache-eviction "
+            "cliffs steepen past 250K; finish the current milestone cleanly and remind "
             "the user to /compact or start a fresh window before starting a new Track."
         )
 

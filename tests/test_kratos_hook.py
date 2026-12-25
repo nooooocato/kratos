@@ -109,7 +109,7 @@ class KratosHookTests(unittest.TestCase):
             tp = root / "日志" / "transcript.jsonl"
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "修\"bug\""},
-                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 210000, "cache_read_tokens": 0},
+                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 260000, "cache_read_tokens": 0},
             ])
 
             # 1. Odometer emoji output must succeed under -X utf8=0 without poisoning state
@@ -124,7 +124,7 @@ class KratosHookTests(unittest.TestCase):
             }, disable_utf8_mode=True)
             self.assertEqual(rc_o, 0)
             self.assertIn("injectSteps", out_o)
-            self.assertIn("210K", out_o["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
+            self.assertIn("260K", out_o["injectSteps"][0]["systemMessage"]["metadata"]["user_markdown"])
 
             # 2. GBK 0x5C trail-byte + non-ASCII path must still deny flagship inherit
             rc_d, out_d = run_hook({
@@ -294,42 +294,42 @@ class KratosHookTests(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 return out
 
-            # 1. Under 200K -> silent
+            # 1. Under 250K (even 220K) -> silent
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
-                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 50000, "cache_read_tokens": 120000},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 50000, "cache_read_tokens": 170000},
             ])
             self.assertEqual(invoke(5), {})
 
-            # 2. Crosses 200K mid-turn (inv=17) -> fires ONCE
+            # 2. Crosses 250K mid-turn (inv=17) -> fires ONCE
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
-                {"step_index": 17, "type": "PLANNER_RESPONSE", "input_tokens": 12000, "cache_read_tokens": 195000},
+                {"step_index": 17, "type": "PLANNER_RESPONSE", "input_tokens": 12000, "cache_read_tokens": 245000},
             ])
             self.assertEqual(invoke(17, root_cid="other-root-cid"), {})
 
-            out_200 = invoke(17)
-            self.assertIn("injectSteps", out_200)
-            sm = out_200["injectSteps"][0]["systemMessage"]
-            self.assertIn("207K", sm["systemMessage"])
-            self.assertIn("207K", sm["metadata"]["user_markdown"])
+            out_250 = invoke(17)
+            self.assertIn("injectSteps", out_250)
+            sm = out_250["injectSteps"][0]["systemMessage"]
+            self.assertIn("257K", sm["systemMessage"])
+            self.assertIn("257K", sm["metadata"]["user_markdown"])
 
-            # 3. Subsequent call at 250K & 0-token API error step -> debounced
+            # 3. Subsequent call at 310K & 0-token API error step -> debounced
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
-                {"step_index": 25, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 240000},
+                {"step_index": 25, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 300000},
                 {"step_index": 26, "type": "PLANNER_RESPONSE", "status": "ERROR", "input_tokens": 0, "cache_read_tokens": 0},
             ])
             self.assertEqual(invoke(26), {})
 
-            # 4. Crosses 300K -> fires 300K strong reminder ONCE
+            # 4. Crosses 350K -> fires 350K strong reminder ONCE
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
-                {"step_index": 40, "type": "PLANNER_RESPONSE", "input_tokens": 15000, "cache_read_tokens": 300000},
+                {"step_index": 40, "type": "PLANNER_RESPONSE", "input_tokens": 15000, "cache_read_tokens": 350000},
             ])
-            out_300 = invoke(40)
-            self.assertIn("injectSteps", out_300)
-            self.assertIn("315K", out_300["injectSteps"][0]["systemMessage"]["systemMessage"])
+            out_350 = invoke(40)
+            self.assertIn("injectSteps", out_350)
+            self.assertIn("365K", out_350["injectSteps"][0]["systemMessage"]["systemMessage"])
             self.assertEqual(invoke(41), {})
 
             # 5. CHECKPOINT immediately after 480K -> 0 false alarm AND resets hysteresis state
@@ -340,15 +340,15 @@ class KratosHookTests(unittest.TestCase):
             ])
             self.assertEqual(invoke(0), {})
 
-            # 6. Next epoch climbs back to 210K -> re-armed and fires ONCE again
+            # 6. Next epoch climbs back to 260K -> re-armed and fires ONCE again
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
                 {"step_index": 91, "type": "CHECKPOINT", "content": "compacted"},
-                {"step_index": 120, "type": "PLANNER_RESPONSE", "input_tokens": 20000, "cache_read_tokens": 190000},
+                {"step_index": 120, "type": "PLANNER_RESPONSE", "input_tokens": 20000, "cache_read_tokens": 240000},
             ])
             out_rearmed = invoke(8)
             self.assertIn("injectSteps", out_rearmed)
-            self.assertIn("210K", out_rearmed["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("260K", out_rearmed["injectSteps"][0]["systemMessage"]["systemMessage"])
 
     def test_redteam_h1_child_detection_with_session_start_and_over_4kb_step0(self) -> None:
         """H1: child sessions displaced by SessionStart or >4KB step-0 must still be detected."""
@@ -362,7 +362,7 @@ class KratosHookTests(unittest.TestCase):
             write_jsonl(tp_ss, [
                 {"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "SessionStart snapshot"},
                 {"step_index": 1, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "[Message] sender=parent-cid"},
-                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 250000, "cache_read_tokens": 0},
+                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 280000, "cache_read_tokens": 0},
             ])
             rc_a, out_a = run_hook({
                 "hookEventName": "PreInvocation",
@@ -378,7 +378,7 @@ class KratosHookTests(unittest.TestCase):
             tp_big = root / "child_big.jsonl"
             write_jsonl(tp_big, [
                 {"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "x" * 5500 + " sender=p"},
-                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 250000, "cache_read_tokens": 0},
+                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 280000, "cache_read_tokens": 0},
             ])
             rc_b, out_b = run_hook({
                 "hookEventName": "PreInvocation",
@@ -395,7 +395,7 @@ class KratosHookTests(unittest.TestCase):
             write_jsonl(tp_root, [
                 {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "hello"},
                 {"step_index": 1, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "snapshot mention sender=x"},
-                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 225000, "cache_read_tokens": 0},
+                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 265000, "cache_read_tokens": 0},
             ])
             rc_c, out_c = run_hook({
                 "hookEventName": "PreInvocation",
@@ -414,7 +414,7 @@ class KratosHookTests(unittest.TestCase):
             tp = root / "big.jsonl"
             rows = [
                 {"step_index": 0, "type": "USER_INPUT", "content": "go"},
-                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 20000, "cache_read_tokens": 200000},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 20000, "cache_read_tokens": 240000},
             ] + [
                 {"step_index": i + 2, "type": "GENERIC", "content": "x" * 18000}
                 for i in range(10)
@@ -455,7 +455,7 @@ class KratosHookTests(unittest.TestCase):
             self.assertEqual(out_ro, {})
             self.assertEqual(list(scratch.glob("*.tmp")), [])
 
-            # Writable artifact dir -> finds 220K across 180 KB gap
+            # Writable artifact dir -> finds 260K across 180 KB gap
             rc_ok, out_ok = run_hook({
                 "hookEventName": "PreInvocation",
                 "cwd": str(ws),
@@ -466,7 +466,7 @@ class KratosHookTests(unittest.TestCase):
             })
             self.assertEqual(rc_ok, 0)
             self.assertIn("injectSteps", out_ok)
-            self.assertIn("220K", out_ok["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("260K", out_ok["injectSteps"][0]["systemMessage"]["systemMessage"])
 
 
 if __name__ == "__main__":
