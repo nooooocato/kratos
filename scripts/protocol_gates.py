@@ -14,13 +14,14 @@ import re
 
 PROTOCOL_REL = "kratos/PROTOCOL.md"
 CORE_LEVELS = ("L0", "L1", "L2", "L3", "L4")
-ALL_LEVELS = ("L0", "L1", "L1.5", "L2", "L3", "L4")
+OPTIONAL_LEVELS = ("L1.5", "L3-PERF")
+ALL_LEVELS = ("L0", "L1", "L1.5", "L2", "L3", "L3-PERF", "L4")
 
 FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})")
 SEC5_HEADING_RE = re.compile(r"^##\s+5(?:\.(?![A-Za-z0-9])|、|\s|$)")
 ANY_H12_RE = re.compile(r"^#{1,2}\s+")
 GATE_LINE_RE = re.compile(
-    r"^[-*]\s+(?:\*{1,2}|`)?(L(?:1\.5|0|1|2|3|4))(?:\*{1,2}|`)?(?=\s|[:：]|$)(.*)$",
+    r"^[-*]\s+(?:\*{1,2}|`)?(L(?:1\.5|3-perf|0|1|2|3|4))(?:\*{1,2}|`)?(?=\s|[:：]|$)(.*)$",
     re.IGNORECASE,
 )
 TRAILING_ITALIC_NOTE_RE = re.compile(r"(?:\s+\*[\(（][^\)）]*[\)）]\*)+\s*$")
@@ -381,8 +382,8 @@ def diff_protocol_gates(base_info: dict | None, head_info: dict | None) -> list[
         if b == h:
             continue
 
-        # Allow removing unconfigured optional L1.5
-        if lv == "L1.5" and h_kind == "ABSENT" and b_kind != "CONFIGURED":
+        # Allow removing unconfigured optional levels (L1.5 / L3-PERF)
+        if lv in OPTIONAL_LEVELS and h_kind == "ABSENT" and b_kind != "CONFIGURED":
             continue
 
         # Allow legitimate upgrade into a real configured command
@@ -404,7 +405,7 @@ def diff_protocol_gates(base_info: dict | None, head_info: dict | None) -> list[
                 }
             )
         elif h_kind in ("NA", "MISSING", "ABSENT", "TBD"):
-            if lv == "L1.5" and b_kind == "ABSENT" and h_kind in ("TBD", "NA"):
+            if lv in OPTIONAL_LEVELS and b_kind == "ABSENT" and h_kind in ("TBD", "NA"):
                 continue
             flags.append(
                 {
@@ -419,6 +420,35 @@ def diff_protocol_gates(base_info: dict | None, head_info: dict | None) -> list[
             )
 
     return flags
+
+
+def detect_protocol_gate_upgrades(base_info: dict | None, head_info: dict | None) -> list[dict]:
+    """Return non-blocking audit entries whenever a §5 gate transitions into CONFIGURED."""
+    upgrades: list[dict] = []
+    if head_info is None or not head_info["section_found"]:
+        return upgrades
+    for lv in ALL_LEVELS:
+        h = head_info["levels"].get(lv)
+        if not h or h["kind"] != "CONFIGURED":
+            continue
+        b = base_info["levels"].get(lv) if (base_info and base_info["section_found"]) else None
+        b_kind = b["kind"] if b else "ABSENT"
+        if b_kind != "CONFIGURED":
+            upgrades.append(
+                {
+                    "type": "PROTOCOL_GATE_UPGRADED",
+                    "level": lv,
+                    "from_kind": b_kind,
+                    "value": h["value"],
+                    "file": PROTOCOL_REL,
+                    "line": None,
+                    "detail": (
+                        f"`{PROTOCOL_REL}` §5 `{lv}` upgraded `{b_kind}` -> `CONFIGURED` "
+                        f"(`{h['value']}`); verify real non-stub run (and negative self-test for new guards)"
+                    ),
+                }
+            )
+    return upgrades
 
 
 def format_protocol_gates_line(info: dict) -> str:

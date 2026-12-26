@@ -801,5 +801,37 @@ class ZeroWordlistVerifyScopeTests(unittest.TestCase):
             self.assertEqual(json.loads(p_hist.stdout)["status"], "CLEAN")
 
 
+    def test_assert_zero_hit_reports_counts_and_literal_regex_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            c0 = commit_files(repo, {"tests/test_app.py": "def test_a():\n    pass\n"}, "init")
+            commit_files(
+                repo,
+                {"tests/test_app.py": "def test_a():\n    self.assertEqual(1, 1)\n"},
+                "add unittest assertion",
+            )
+            p_bad = run_scope(
+                repo, "--base", c0, "--test-glob", "tests/*", "--assert", r"self\.assert", "--json"
+            )
+            self.assertEqual(p_bad.returncode, 0, p_bad.stdout + p_bad.stderr)
+            d_bad = json.loads(p_bad.stdout)
+            self.assertEqual(d_bad["counts"]["assertions_added"], 0)
+            self.assertEqual(d_bad["counts"]["assertions_removed"], 0)
+            self.assertTrue(any("matched 0 lines (+0/-0)" in h and "re:" in h for h in d_bad["hints"]))
+
+            p_bad_txt = run_scope(repo, "--base", c0, "--test-glob", "tests/*", "--assert", r"self\.assert")
+            self.assertIn("assertions: +0/-0", p_bad_txt.stdout)
+
+            p_ok = run_scope(
+                repo, "--base", c0, "--test-glob", "tests/*", "--assert", "self.assert", "--json"
+            )
+            self.assertEqual(p_ok.returncode, 0, p_ok.stdout + p_ok.stderr)
+            d_ok = json.loads(p_ok.stdout)
+            self.assertEqual(d_ok["counts"]["assertions_added"], 1)
+            self.assertEqual(d_ok["counts"]["assertions_removed"], 0)
+            self.assertFalse(any("matched 0 lines (+0/-0)" in h for h in d_ok["hints"]))
+
+
 if __name__ == "__main__":
     unittest.main()

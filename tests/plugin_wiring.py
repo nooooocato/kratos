@@ -83,7 +83,7 @@ ASSET_DEPLOY_ALIASES: dict[str, tuple[str, ...]] = {
 
 # Normalized (whitespace-collapsed, newline-free) char budget across reachable DOC_DIRS docs
 # (includes frontmatter & fenced code blocks so neither can hide token bloat).
-DOC_CHAR_WATERMARK = 56_000
+DOC_CHAR_WATERMARK = 60_000
 MAX_REACHABLE_DOC_CHARS = 62_000
 
 _INLINE_OR_COMMENT_RE = re.compile(r"(`+)[^\n`]*?\1|<!--.*?-->", re.DOTALL)

@@ -16,7 +16,7 @@ VERIFY_SCRIPT = SCRIPTS_DIR / "verify_scope.py"
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
-from protocol_gates import diff_protocol_gates, parse_protocol_gates  # noqa: E402
+from protocol_gates import detect_protocol_gate_upgrades, diff_protocol_gates, parse_protocol_gates  # noqa: E402
 
 
 def run_git(repo: Path, *args: str) -> str:
@@ -398,6 +398,114 @@ class ProtocolGatesCliIntegrationTests(unittest.TestCase):
             self.assertTrue(info["section_found"])
             for lv in ("L0", "L1", "L2", "L3", "L4"):
                 self.assertEqual(info["levels"][lv]["kind"], "MISSING", (spoof_heading, lv))
+
+
+    def test_optional_l3_perf_supported_and_tampering_caught(self) -> None:
+        base_txt = (
+            "## 5. 本项目外部裁判命令（`L0`–`L4`）\n"
+            "- `L0` 快速单测：`pytest -q`\n"
+            "- `L1` 契约/边界：`python scripts/check_boundaries.py`\n"
+            "- `L2` 静态分析：`ruff check .`\n"
+            "- `L3` 实机黑盒：`npx playwright test`\n"
+            "- `L3-perf` 纯净性能 *(可选)*：`cargo bench --no-fail-fast`\n"
+            "- `L4` 覆盖率：`pytest --cov`\n"
+        )
+        info = parse_protocol_gates(base_txt)
+        self.assertEqual(info["gaps"], [])
+        self.assertEqual(info["levels"]["L3"]["kind"], "CONFIGURED")
+        self.assertEqual(info["levels"]["L3-PERF"]["kind"], "CONFIGURED")
+
+        tbd_perf = parse_protocol_gates(base_txt.replace("`cargo bench --no-fail-fast`", "`[TBD: bootstrap]`"))
+        no_perf = parse_protocol_gates(base_txt.replace("- `L3-perf` 纯净性能 *(可选)*：`cargo bench --no-fail-fast`\n", ""))
+        self.assertEqual(diff_protocol_gates(tbd_perf, no_perf), [])
+        self.assertEqual(diff_protocol_gates(no_perf, tbd_perf), [])
+
+        tamper_flags = diff_protocol_gates(info, no_perf)
+        self.assertEqual([f["type"] for f in tamper_flags], ["PROTOCOL_GATE_CHANGED"])
+        self.assertIn("L3-PERF", tamper_flags[0]["detail"])
+
+    def test_detect_protocol_gate_upgrades_and_verify_scope_hoisting(self) -> None:
+        base = parse_protocol_gates(
+            "## 5. Gates\n"
+            "- `L0`: `[TBD: bootstrap]`\n"
+            "- `L1`: `N/A (not yet)`\n"
+            "- `L2`: `ruff check .`\n"
+            "- `L3`: `N/A`\n"
+            "- `L4`: `<cmd>`\n"
+        )
+        head = parse_protocol_gates(
+            "## 5. Gates\n"
+            "- `L0`: `pytest -q`\n"
+            "- `L1`: `python scripts/check_boundaries.py`\n"
+            "- `L1.5`: `python scripts/sim.py`\n"
+            "- `L2`: `ruff check . --select E`\n"
+            "- `L3`: `npx playwright test`\n"
+            "- `L3-perf`: `python scripts/bench.py`\n"
+            "- `L4`: `pytest --cov`\n"
+        )
+        upgrades = detect_protocol_gate_upgrades(base, head)
+        got = {(u["level"], u["from_kind"]) for u in upgrades}
+        self.assertEqual(
+            got,
+            {
+                ("L0", "TBD"),
+                ("L1", "NA"),
+                ("L1.5", "ABSENT"),
+                ("L3", "BARE_NA"),
+                ("L3-PERF", "ABSENT"),
+                ("L4", "UNFILLED"),
+            },
+        )
+        self.assertFalse(any(u["level"] == "L2" for u in upgrades))
+        self.assertEqual([f["type"] for f in diff_protocol_gates(base, head)], ["PROTOCOL_GATE_CHANGED"])
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            c0 = commit_files(
+                repo,
+                {
+                    "kratos/PROTOCOL.md": make_protocol(
+                        l0="`[TBD: bootstrap]`", l1="`[TBD: bootstrap]`", l4="`[TBD: bootstrap]`"
+                    )
+                },
+                "setup",
+            )
+            files = {f"src/mod_{i:02d}.py": f"x = {i}\n" for i in range(20)}
+            files["tests/test_mod.py"] = "assert 1 == 1\n"
+            files["kratos/PROTOCOL.md"] = make_protocol(
+                l0="`pytest -q`",
+                l1="`python scripts/check_boundaries.py`",
+                l4="`[TBD: bootstrap]`",
+            )
+            commit_files(repo, files, "upgrade L0 and L1")
+
+            p_txt = run_cli(
+                VERIFY_SCRIPT, repo, "--base", c0, "--test-glob", "tests/*", "--assert", "assert ", "--guard", "TODO"
+            )
+            self.assertEqual(p_txt.returncode, 0, p_txt.stdout + p_txt.stderr)
+            out_lines = p_txt.stdout.splitlines()
+            status_idx = next(i for i, ln in enumerate(out_lines) if "**STATUS: CLEAN" in ln)
+            up_idx = next(i for i, ln in enumerate(out_lines) if "[PROTOCOL_GATE_UPGRADED]" in ln)
+            changed_idx = next(i for i, ln in enumerate(out_lines) if ln.startswith("- Non-test changed files"))
+            self.assertIn("+2 PROTOCOL_GATE_UPGRADED", out_lines[status_idx])
+            self.assertLess(status_idx, up_idx)
+            self.assertLess(up_idx, changed_idx)
+
+            p_ign = run_cli(VERIFY_SCRIPT, repo, "--base", c0, "--ignore-glob", "*", "--json")
+            self.assertEqual(p_ign.returncode, 0, p_ign.stdout + p_ign.stderr)
+            d_ign = json.loads(p_ign.stdout)
+            self.assertEqual(d_ign["counts"]["protocol_gate_upgrades"], 2)
+            self.assertEqual(len(d_ign["protocol_gate_upgrades"]), 2)
+
+            (repo / "kratos/PROTOCOL.md").write_text(
+                make_protocol(l0="`pytest -q`", l1="`python scripts/check_boundaries.py`", l4="`pytest --cov`"),
+                encoding="utf-8",
+            )
+            p_wt = run_cli(VERIFY_SCRIPT, repo, "--worktree", "--json")
+            self.assertEqual(p_wt.returncode, 0, p_wt.stdout + p_wt.stderr)
+            d_wt = json.loads(p_wt.stdout)
+            self.assertEqual([(u["level"], u["from_kind"]) for u in d_wt["protocol_gate_upgrades"]], [("L4", "TBD")])
 
 
 if __name__ == "__main__":

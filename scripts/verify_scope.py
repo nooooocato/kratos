@@ -35,6 +35,7 @@ from typing import NamedTuple
 from locked_tests import audit_locked_commits, get_hidden_index_flags
 from protocol_gates import (
     PROTOCOL_REL,
+    detect_protocol_gate_upgrades,
     diff_protocol_gates,
     format_protocol_gates_line,
     parse_protocol_gates,
@@ -932,6 +933,8 @@ def analyze(
 
     flagged_binary_tests: set[str] = set()
     audited_text_test_files = 0
+    total_assert_added = 0
+    total_assert_removed = 0
     if assert_matchers and test_files:
         for tf in test_files:
             if numstat.get(tf, (0, 0, False))[2]:
@@ -957,6 +960,8 @@ def analyze(
                 audited_text_test_files += 1
             add_a = count_assertions(added_lines, assert_matchers)
             rem_a = count_assertions(removed_lines, assert_matchers)
+            total_assert_added += add_a
+            total_assert_removed += rem_a
             if rem_a > add_a:
                 red_flags.append(
                     {
@@ -1130,6 +1135,7 @@ def analyze(
     base_gates = parse_protocol_gates(base_proto) if base_proto is not None else None
     head_gates = parse_protocol_gates(head_proto) if head_proto is not None else None
     red_flags.extend(diff_protocol_gates(base_gates, head_gates))
+    gate_upgrades = detect_protocol_gate_upgrades(base_gates, head_gates)
 
     plan_labels, plan_lock_shas, plan_lock_flags = _resolve_plan_locks(
         repo=repo,
@@ -1164,6 +1170,17 @@ def analyze(
         hints.append(
             "`--test-glob` only matched binary, blank/comment-only, or zero-line-diff file(s); `--assert` audited 0 text test lines (NOT CLEAN)."
         )
+    elif (
+        assert_matchers
+        and audited_text_test_files > 0
+        and total_assert_added == 0
+        and total_assert_removed == 0
+        and not no_hints
+    ):
+        hints.append(
+            f"`--assert` matched 0 lines (+0/-0) across {audited_text_test_files} audited test file(s); "
+            "check pattern (literal by default; prefix `re:` for regex)."
+        )
     if red_flags:
         status = "ATTENTION"
     elif not active_audit_probes:
@@ -1197,6 +1214,9 @@ def analyze(
             "ignored": ignored_count,
             "interactive_hits": len(interactive_hits),
             "locked_files": total_locked_files,
+            "assertions_added": total_assert_added,
+            "assertions_removed": total_assert_removed,
+            "protocol_gate_upgrades": len(gate_upgrades),
             "red_flags": len(red_flags),
         },
         "files": all_files,
@@ -1208,6 +1228,7 @@ def analyze(
         "red_flags": red_flags,
         "oversized_files": oversized_files,
         "protocol_gates": head_gates,
+        "protocol_gate_upgrades": gate_upgrades,
         "hints": hints,
     }
 
@@ -1237,14 +1258,16 @@ def render_text(report: dict, top_n: int = 15) -> str:
             f"no_fail={str(p['no_fail']).lower()}"
         ),
     ]
+    up_n = c.get("protocol_gate_upgrades", len(report.get("protocol_gate_upgrades", [])))
+    up_suffix = f"; +{up_n} PROTOCOL_GATE_UPGRADED (inspect)" if up_n else ""
     if report["status"] == "ATTENTION":
         if p["no_fail"]:
             lines.append(
-                f"- **STATUS: ATTENTION (exit 0 via --no-fail — {c['red_flags']} red flag(s); NOT CLEAN)**"
+                f"- **STATUS: ATTENTION (exit 0 via --no-fail — {c['red_flags']} red flag(s); NOT CLEAN{up_suffix})**"
             )
         else:
             lines.append(
-                f"- **STATUS: ATTENTION (exit 2 — {c['red_flags']} red flag(s); NOT a crash, verify before Pass)**"
+                f"- **STATUS: ATTENTION (exit 2 — {c['red_flags']} red flag(s); NOT a crash, verify before Pass{up_suffix})**"
             )
         for rf in report["red_flags"][:top_n]:
             lines.append(f"  - [{rf['type']}] {rf['detail']}")
@@ -1260,14 +1283,23 @@ def render_text(report: dict, top_n: int = 15) -> str:
                 else ""
             )
             lines.append(
-                f"- **STATUS: FACTS_ONLY (exit 0 — `--assert` audited 0 text test lines; NOT a clean audit{extra})**"
+                f"- **STATUS: FACTS_ONLY (exit 0 — `--assert` audited 0 text test lines; NOT a clean audit{extra}{up_suffix})**"
             )
         else:
             lines.append(
-                "- **STATUS: FACTS_ONLY (exit 0 — no --guard or (--assert + --test-glob) probes active; NOT a clean audit)**"
+                f"- **STATUS: FACTS_ONLY (exit 0 — no --guard or (--assert + --test-glob) probes active; NOT a clean audit{up_suffix})**"
             )
     else:
-        lines.append("- **STATUS: CLEAN (exit 0 — active probes reported no guard hits or assertion drops)**")
+        lines.append(
+            f"- **STATUS: CLEAN (exit 0 — active probes reported no guard hits or assertion drops{up_suffix})**"
+        )
+
+    if report.get("protocol_gate_upgrades"):
+        lines.append("- Protocol gate upgrades (non-blocking audit — verify real run & negative self-test for new guards):")
+        for up in report["protocol_gate_upgrades"][:top_n]:
+            lines.append(f"  - [{up['type']}] {up['detail']}")
+        if len(report["protocol_gate_upgrades"]) > top_n:
+            lines.append(f"  - ... +{len(report['protocol_gate_upgrades']) - top_n} more (use `--json`)")
 
     by_rel = {f["file"]: f for f in report["files"]}
 
@@ -1286,7 +1318,12 @@ def render_text(report: dict, top_n: int = 15) -> str:
             lines.append(f"  - ... +{len(report['non_test_files']) - top_n} more (use `--json`)")
 
     if report["test_files"]:
-        lines.append(f"- Matched test files ({c['tests']}):")
+        assert_stat = (
+            f" | assertions: +{c.get('assertions_added', 0)}/-{c.get('assertions_removed', 0)}"
+            if p["assert"]
+            else ""
+        )
+        lines.append(f"- Matched test files ({c['tests']}{assert_stat}):")
         for tf in report["test_files"][:top_n]:
             st = by_rel[tf]["status"]
             tag = f"[{st}] " if st in ("D", "?") else ""
