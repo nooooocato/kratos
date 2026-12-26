@@ -516,6 +516,27 @@ class PluginWiringAnalyzerTddTests(unittest.TestCase):
         orphans = {f.path for f in report.findings if f.code == "ORPHAN_HOOK_SCRIPT"}
         self.assertEqual(orphans, {"hooks/dead.py", "hooks/dead.sh"})
 
+        # Non-canonical repo_root (macOS /var->/private/var, Windows 8.3 short paths, or '..' segments)
+        valid_files = minimal_valid_plugin()
+        valid_files["hooks/live.py"] = "import sys; sys.stdout.write('{}\\n')\n"
+        valid_files["hooks.json"] = json.dumps({
+            "ok-hook": {
+                "enabled": True,
+                "PreInvocation": [{"type": "command", "command": "python -B -S hooks/live.py"}],
+            }
+        })
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td) / "ws"
+            write_tree(ws, valid_files)
+            non_canonical_root = ws / ".." / "ws"
+            nc_report = analyze_plugin(
+                non_canonical_root,
+                cross_file_tags=self.SYNTH_CROSS,
+                local_tags=self.SYNTH_LOCAL,
+                allowed_cycles=frozenset(),
+            )
+            self.assertEqual(nc_report.findings, [], nc_report.findings)
+
     def test_catches_empty_model_table_silently_disabling_ssot_guard(self) -> None:
         files = minimal_valid_plugin()
         # Even with a second bold table below, primary table losing bold codenames MUST report EMPTY_MODEL_TABLE

@@ -372,6 +372,7 @@ def analyze_plugin(
         max_reachable_chars=max_reachable_chars,
     )
     root_resolved = repo_root.resolve()
+    repo_root = root_resolved
     skills_dir = repo_root / "skills"
     refs_dir = repo_root / "references"
     scripts_dir = repo_root / "scripts"
@@ -810,6 +811,7 @@ def analyze_plugin(
                     if not (
                         hooks_dir.exists()
                         and target.is_relative_to(hooks_dir_resolved)
+                        and target.is_relative_to(root_resolved)
                         and target.is_file()
                     ):
                         report.findings.append(
@@ -820,7 +822,7 @@ def analyze_plugin(
                             )
                         )
                     else:
-                        direct_hook_scripts.add(_rel(target, repo_root))
+                        direct_hook_scripts.add(_rel(target, root_resolved))
 
     reachable_hook_scripts = set(direct_hook_scripts)
     hook_queue = [s for s in direct_hook_scripts if s.endswith(".py")]
