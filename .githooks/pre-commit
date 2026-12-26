@@ -42,7 +42,7 @@ else
   else
     echo "[pre-commit] Doc-only commit detected -> running fast L0 checks (set KRATOS_FULL_TESTS=1 for full suite)"
     if printf '%s\n' "$STAGED_FILES" | grep -Fxq 'references/agy-models.md'; then
-      (cd "$REPO_ROOT" && "$PY_BIN" -B tests/run_tests.py test_plugin_hygiene test_kratos_hook)
+      (cd "$REPO_ROOT" && "$PY_BIN" -B tests/run_tests.py test_plugin_hygiene test_kratos_hook_guards)
     else
       (cd "$REPO_ROOT" && "$PY_BIN" -B tests/run_tests.py --fast)
     fi

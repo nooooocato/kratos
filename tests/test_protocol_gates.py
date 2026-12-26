@@ -5,45 +5,24 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-import subprocess
 import sys
 import tempfile
 import unittest
 
-SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts"
-DRIFT_SCRIPT = SCRIPTS_DIR / "drift_radar.py"
-VERIFY_SCRIPT = SCRIPTS_DIR / "verify_scope.py"
+from git_fixture import (
+    DRIFT_RADAR_SCRIPT as DRIFT_SCRIPT,
+    SCRIPTS_DIR,
+    VERIFY_SCOPE_SCRIPT as VERIFY_SCRIPT,
+    commit_files,
+    init_repo,
+    run_cli,
+    run_git,
+)
+
 if str(SCRIPTS_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPTS_DIR))
 
 from protocol_gates import detect_protocol_gate_upgrades, diff_protocol_gates, parse_protocol_gates  # noqa: E402
-
-
-def run_git(repo: Path, *args: str) -> str:
-    proc = subprocess.run(
-        ["git", "-C", str(repo), *args],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=True,
-    )
-    return proc.stdout.strip()
-
-
-def init_repo(repo: Path) -> None:
-    run_git(repo, "init")
-    run_git(repo, "config", "user.email", "test@kratos.local")
-    run_git(repo, "config", "user.name", "Kratos Test")
-
-
-def commit_files(repo: Path, files: dict[str, str], msg: str) -> str:
-    for rel, content in files.items():
-        p = repo / rel
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(content, encoding="utf-8")
-    run_git(repo, "add", "-A")
-    run_git(repo, "commit", "-m", msg)
-    return run_git(repo, "rev-parse", "HEAD")
 
 
 def make_protocol(
@@ -84,16 +63,6 @@ def make_protocol(
         ]
     )
     return "\n".join(lines) + "\n"
-
-
-def run_cli(script: Path, repo: Path, *extra: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, str(script), "--repo", str(repo), *extra],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
 
 
 class ProtocolGatesParserTests(unittest.TestCase):

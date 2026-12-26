@@ -90,7 +90,21 @@ class RunTestsSelfTests(unittest.TestCase):
         self.assertEqual(rc, 0, out)
         lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
         self.assertTrue(any(ln.startswith("test_plugin_hygiene.") for ln in lines), out)
-        self.assertFalse(any(ln.startswith("test_kratos_ctl.") for ln in lines), out)
+        self.assertFalse(any(ln.startswith("test_kratos_ctl") for ln in lines), out)
+
+    def test_lpt_sort_prioritizes_split_heavy_modules_and_redteam_methods(self) -> None:
+        sample = [
+            "test_plugin_hygiene.H.test_a",
+            "test_kratos_ctl_waves.C.test_alpha",
+            "test_kratos_ctl_redteam_hardening.C.test_redteam_heavy",
+            "test_verify_scope_locks_plan.C.test_redteam_poc",
+            "test_verify_scope_edge_cases.C.test_edge",
+        ]
+        ordered = sorted(sample, key=run_tests._sort_key)
+        self.assertEqual(ordered[0], "test_kratos_ctl_redteam_hardening.C.test_redteam_heavy")
+        self.assertEqual(ordered[1], "test_kratos_ctl_waves.C.test_alpha")
+        self.assertEqual(ordered[2], "test_verify_scope_locks_plan.C.test_redteam_poc")
+        self.assertEqual(ordered[-1], "test_plugin_hygiene.H.test_a")
 
 
 if __name__ == "__main__":

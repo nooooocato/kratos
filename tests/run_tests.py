@@ -29,28 +29,35 @@ FAST_MODULES: tuple[str, ...] = (
     "test_run_tests",
 )
 
-# Longest-processing-time (LPT) scheduling priority: heaviest modules start first.
-_MODULE_PRIORITY: dict[str, int] = {
-    "test_kratos_ctl": 0,
-    "test_verify_scope_locked": 1,
-    "test_verify_scope": 2,
-    "test_drift_radar": 3,
-    "test_protocol_gates": 4,
-    "test_kratos_hook": 5,
-    "test_plugin_hygiene": 6,
-    "test_run_tests": 7,
-}
+# Longest-processing-time (LPT) scheduling priority: heaviest module prefixes start first.
+_MODULE_PRIORITY_PREFIXES: tuple[tuple[str, int], ...] = (
+    ("test_kratos_ctl", 0),
+    ("test_verify_scope_locks_plan", 1),
+    ("test_verify_scope_locked", 2),
+    ("test_verify_scope", 3),
+    ("test_drift_radar", 4),
+    ("test_protocol_gates", 5),
+    ("test_kratos_hook", 6),
+    ("test_plugin_hygiene", 7),
+    ("test_run_tests", 8),
+)
+
+_HEAVY_METHOD_PREFIXES: tuple[str, ...] = (
+    "test_redteam_",
+    "test_preflight_",
+    "test_full_",
+)
 
 
 def default_worker_count() -> int:
-    """Choose a moderate worker count that avoids saturating host CPUs or NTFS/AV."""
+    """Choose a moderate worker count (1 per physical core up to 6; <=4 on 4-vCPU CI)."""
     env_val = os.environ.get("KRATOS_TEST_JOBS", "").strip()
     if env_val.isdigit() and int(env_val) >= 1:
         return int(env_val)
     cpus = os.cpu_count() or 2
     if cpus <= 4:
         return max(1, cpus)
-    return min(4, max(2, cpus // 2))
+    return min(6, max(2, cpus // 2))
 
 
 def _ensure_paths(start_dir: str, repo_root: str) -> None:
@@ -146,9 +153,16 @@ def _collect_tests(
         test_ids.append(item.id())
 
 
-def _sort_key(test_id: str) -> tuple[int, str]:
+def _sort_key(test_id: str) -> tuple[int, int, str]:
     mod = test_id.split(".", 1)[0]
-    return (_MODULE_PRIORITY.get(mod, 99), test_id)
+    mod_prio = 99
+    for prefix, prio in _MODULE_PRIORITY_PREFIXES:
+        if mod == prefix or mod.startswith(f"{prefix}_"):
+            mod_prio = prio
+            break
+    method = test_id.rsplit(".", 1)[-1]
+    method_prio = 0 if method.startswith(_HEAVY_METHOD_PREFIXES) else 1
+    return (mod_prio, method_prio, test_id)
 
 
 def discover_tests(

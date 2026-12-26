@@ -4,47 +4,12 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 
-SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "drift_radar.py"
-
-
-def _clean_env() -> dict[str, str]:
-    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-
-
-def init_repo(repo: Path) -> None:
-    env = _clean_env()
-    for args in [
-        ("init",),
-        ("config", "user.email", "test@kratos.local"),
-        ("config", "user.name", "Kratos Test"),
-    ]:
-        subprocess.run(["git", "-C", str(repo), *args], capture_output=True, env=env, check=True)
-
-
-def commit_file(repo: Path, rel: str, content: str, msg: str = "update") -> None:
-    env = _clean_env()
-    p = repo / rel
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(content, encoding="utf-8")
-    subprocess.run(["git", "-C", str(repo), "add", "-A"], capture_output=True, env=env, check=True)
-    subprocess.run(["git", "-C", str(repo), "commit", "-m", msg], capture_output=True, env=env, check=True)
-
-
-def run_radar(repo: Path, *extra: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        [sys.executable, str(SCRIPT), "--repo", str(repo), *extra],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
+from git_fixture import clean_git_env as _clean_env, commit_file, init_repo, run_radar
 
 
 def make_backlog(header_n: int, cap: int, actual_rows: int, *, include_sample_comment: bool = False) -> str:
