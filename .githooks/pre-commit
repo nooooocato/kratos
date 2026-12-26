@@ -32,4 +32,19 @@ else
   exit 1
 fi
 
-(cd "$REPO_ROOT" && "$PY_BIN" -B -m unittest discover -s tests)
+STAGED_FILES="$(git diff --cached --name-only || true)"
+if [ "${KRATOS_FULL_TESTS:-0}" = "1" ] || [ -z "$STAGED_FILES" ]; then
+  (cd "$REPO_ROOT" && "$PY_BIN" -B tests/run_tests.py)
+else
+  NON_DOC="$(printf '%s\n' "$STAGED_FILES" | grep -v '^$' | grep -Ev '\.md$' || true)"
+  if [ -n "$NON_DOC" ]; then
+    (cd "$REPO_ROOT" && "$PY_BIN" -B tests/run_tests.py)
+  else
+    echo "[pre-commit] Doc-only commit detected -> running fast L0 checks (set KRATOS_FULL_TESTS=1 for full suite)"
+    if printf '%s\n' "$STAGED_FILES" | grep -Fxq 'references/agy-models.md'; then
+      (cd "$REPO_ROOT" && "$PY_BIN" -B tests/run_tests.py test_plugin_hygiene test_kratos_hook)
+    else
+      (cd "$REPO_ROOT" && "$PY_BIN" -B tests/run_tests.py --fast)
+    fi
+  fi
+fi
