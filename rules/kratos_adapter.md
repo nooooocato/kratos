@@ -9,13 +9,13 @@ description: Kratos 主理人态势路由与宿主降级约定。仅在调用任
 | 当前态势 | 动作 / 技能 | 核心机制与人类卡点 |
 | :--- | :--- | :--- |
 | 无 `kratos/PROTOCOL.md` | `kratos-setup` | 老仓先扫冲突 → **HITL #1** 定调落盘 |
-| 1–2 文件局部小修 | **Tiny Bypass** | 直接改码测试提交；连续救火顺手跑 `drift_radar` |
-| 近期缺陷 / 债 / 想法（暂不立项） | 记入 `kratos/BACKLOG.md` | L1 按需读、1 行 1 项（上限见标题，`drift_radar` 计行）；`>= 80%` 或满额提醒人类，修完/升轨即删 |
-| 目标模糊 / 诉求互斥 / 上限未知 | `kratos-spike` | 先立 1 问题 + 最小裁判；结论沉淀，代码丢弃 |
-| 明确大任务 / 重构 | `kratos-track` | 先跑 `drift_radar` → 陌生/跨多模块按需并行 `recon`+`librarian` → **HITL #2** 签放弃清单 |
+| 1–2 文件局部小修 / 零契约机械同步 | **Tiny Bypass** | 直接改码测试提交；连续救火顺手跑 `drift_radar` |
+| 近期缺陷 / 债 / 想法（暂不立项） | 记入 `kratos/BACKLOG.md` | L1 按需读、1 行 1 项表格行（上限见标题，`drift_radar` 计行）；`>= 80%` 或满额提醒人类，修完/升轨即删 |
+| 目标模糊 / 物理上限或实测未知 | `kratos-spike` | 先立 1 问题 + 最小裁判；结论沉淀，代码丢弃 |
+| 明确大任务 / 重构 / 逻辑诉求互斥 | `kratos-track` | 先跑 `drift_radar` → 陌生/跨多模块按需并行 `recon`+`librarian` → **HITL #2** 签放弃清单 |
 | 推进活跃 Track | `kratos-work` | 高危先派 `red-tester` 锁红灯；`/swarm` 按 `swarm-scheduler.md` 分槽 + 单轨 `integrator` 合流；缺工具或 2-Fix 唤 `toolsmith`；中段冷验 `e2a-verifier` |
-| 纯数值 / 性能 / 包体调优 | `kratos-hillclimb` | 冻结裁判 + 噪底基线 + 单变量 Keep/Revert |
-| Final Phase 完工 / 审查 / 归档 / 回滚 | `kratos-review` | 全轨冷 6 轴审查 + 涉交互按需黑盒试吃（缺工具先唤 `toolsmith`）→ **HITL #4** 硬停等签字 → 放行归档 |
+| 瓶颈已定位的数值 / 性能 / 包体调优 | `kratos-hillclimb` | 冻结裁判 + 噪底基线 + 单变量 Keep/Revert（瓶颈未定位先走 `kratos-spike`） |
+| Final Phase 完工 / 独立变更审查 / 归档 / 回滚 | `kratos-review` | 全轨冷 6 轴审查（无活跃轨默认只读、不派 `toolsmith`/不走归档）+ 涉交互按需黑盒试吃 → **HITL #4** 硬停等签字 → 放行归档 |
 | 重大分叉或长周期稳态审计 *(仅用户点名)* | `kratos-council` | 先探活/查模型并确认议题、通道（无未清场开发蜂群优先 `swarm`）与席位配表（默认直开硬锁纯 Gemini），仓只读盲评 + 放弃清单，定案即落盘 |
 
 ## 2. 运行约定（账本与沟通规则以仓内 `kratos/PROTOCOL.md` 为唯一事实源）

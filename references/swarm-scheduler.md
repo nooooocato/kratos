@@ -45,10 +45,10 @@
   3. **Fail-Closed 聚合**：任一子裁判判 `Blocked` 即 `Blocked`、任一判 `Fail` 即 `Fail`；Coordinator 只做机械并集汇总，**禁降级或豁免子裁判 `Fail`**。
 
 ## 4. Coordinator 减负与防踩坑
-- **轻量协调与换窗节奏**：只管 DAG、文件所有权、账本与人类沟通，不吞大片业务码或原始构建日志；强耦合 1–2 个编译型分片优先非 `/swarm` 串行免盲写打回；Track 归档完或上下文逼近重度区（约 `150K–200K`）时提示开新窗再接下轨（过夜 `/goal` 除外）。
+- **轻量协调与换窗节奏**：只管 DAG、文件所有权、账本与人类沟通，不吞大片业务码或原始构建日志；强耦合 1–2 个编译型分片优先非 `/swarm` 串行免盲写打回；Track 归档完或里程表提示上下文偏重时建议开新窗再接下轨（过夜 `/goal` 除外）。
 - **裁运分离**：`integrator` 绝不可替代独立冷 `e2a-verifier`；合流连打回 2 轮未收敛按 `PROTOCOL.md §3` 唤 `toolsmith`、摘回单槽串行或触 HITL #3。
 - **派工透传必带项**：
-  - **全体业务 `/swarm` worker（`monitor`/`narrator` 除外）**：① 看板发帖一律 `@coordinator` 开头；② 互称用反引号，**禁 `@` 他席或 `@all`**；③ 交工后直接结束本轮待命（若调 `swarm_wait` 须 `mentions_only=true` 且仅传消费唤醒批最大 `seq`，禁传自身发帖 `seq`），**仅响应 `@<本席>`，其余唤醒静默忽略禁发帖**。
+  - **全体业务 `/swarm` worker（`monitor`/`narrator` 除外）**：① 展开 `<plugin_dir>` 为绝对路径（worker 不继承 `rules/`）；② 看板发帖一律 `@coordinator` 开头，互称用反引号、禁 `@` 他席或 `@all`；③ 交工后直接结束本轮待命（若调 `swarm_wait`，`since` 仅传消费唤醒批最大 `seq`，禁传自身发帖 `seq`；`kratos_hook` 自动兜底 `mentions_only=true`），仅响应 `@<本席>`、其余唤醒静默忽略禁发帖。
   - **追加给 `share` 写手**：① 先读 `AGENTS.md` 与 `kratos/PROTOCOL.md §4`；② 本波独占文件所有权白名单（禁碰共享注册表与治理文件；低风险早分叉 `coder` 禁碰高危测试目录且单测与未实现桩隔离）；③ **薄验证禁令**（禁跑重构建/全量 verify/E2E，仅跑无锁单文件 fmt/lint/边界等极速静态检查并在 `share` 提交后回传**不可变 commit SHA + 改动清单**）。
 - **游标防漏读**：`last_seen_seq` 仅随实际消费消息单调递增，**严禁用自身 `add`/`post_message` 返回 `seq` 覆写**；回复用户前若有在跑 worker，先 `read_board` 清在途回执。
 - **可选看门狗**：短平快波次与议会免挂 `monitor`；仅无人值守过夜 `/goal` 或跨多 Phase 长跑且宿主含 `swarm_monitor` 时按需启用，按 `agy-models.md` 配轻档（缺额默认不挂，除非用户同意继承默认）。

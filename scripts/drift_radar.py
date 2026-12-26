@@ -28,6 +28,7 @@ import re
 import statistics
 import subprocess
 import sys
+import uuid
 
 from protocol_gates import (
     PROTOCOL_REL,
@@ -45,6 +46,12 @@ BACKLOG_COUNT_RE = re.compile(r"[\(（]\s*`?(\d+)\s*/\s*(\d+)`?\s*[\)）]")
 BACKLOG_CAP_ONLY_RE = re.compile(r"[\(（]\s*`?(?:cap|上限)\s*[:：]?\s*(\d+)`?\s*[\)）]", re.IGNORECASE)
 FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})")
 TABLE_SEP_RE = re.compile(r"^\|\s*:?-+:?\s*(\|\s*:?-+:?\s*)+\|?$")
+LIST_ITEM_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+\S")
+
+
+def _split_lf(text: str) -> list[str]:
+    """Split strictly on CR/LF (never on Unicode/ASCII control separators like \\x1e, \\u2028)."""
+    return re.split(r"\r?\n", text)
 
 
 class KratosArgParser(argparse.ArgumentParser):
@@ -130,25 +137,32 @@ def validate_repo_and_sha(repo: Path, since_sha: str) -> tuple[Path, bool]:
 def parse_commits(repo: Path, days: int, since_sha: str = "", has_commits: bool = True) -> list[dict]:
     if not has_commits:
         return []
-    fmt = "%H%x1f%at%x1f%ae%x1f%s"
+    nonce = uuid.uuid4().hex
+    rec_sep = f"\x1eKR{nonce}\x1e"
+    fld_sep = f"\x1fKR{nonce}\x1f"
+    fmt = f"%H{fld_sep}%at{fld_sep}%ae{fld_sep}%s"
     git_args = ["log", f"--since={days}.days"]
     if since_sha:
         git_args.append(f"{since_sha}..HEAD")
-    git_args.extend([f"--pretty=format:%x1e{fmt}", "--numstat", "--no-renames", "--no-merges"])
+    git_args.extend([f"--pretty=format:{rec_sep}{fmt}", "--numstat", "--no-renames", "--no-merges"])
     proc = run_git(repo, git_args)
     if proc.returncode != 0:
         err = proc.stderr.strip() or f"git {' '.join(git_args[:3])} failed"
         raise RuntimeError(f"{err}. Next: inspect repo with `git status` or retry with --days 7.")
 
     commits: list[dict] = []
-    for block in proc.stdout.split("\x1e"):
-        lines = [ln for ln in block.splitlines() if ln.strip()]
+    for block in proc.stdout.split(rec_sep):
+        lines = [ln for ln in _split_lf(block) if ln.strip()]
         if not lines:
             continue
-        parts = lines[0].split("\x1f", 3)
+        parts = lines[0].split(fld_sep, 3)
         if len(parts) != 4:
             continue
         sha, ts_str, author, subject = parts
+        try:
+            ts_val = int(ts_str)
+        except ValueError:
+            continue
         files = []
         for ln in lines[1:]:
             cols = ln.split("\t", 2)
@@ -167,7 +181,7 @@ def parse_commits(repo: Path, days: int, since_sha: str = "", has_commits: bool 
         commits.append(
             {
                 "sha": sha[:8],
-                "ts": int(ts_str),
+                "ts": ts_val,
                 "author": author.strip().lower(),
                 "subject": subject.strip(),
                 "files": files,
@@ -196,20 +210,54 @@ def matches_any_glob(path: str, globs: tuple[str, ...]) -> bool:
 
 
 def scan_rejected_decisions(repo: Path) -> list[dict]:
-    """Return compact table of non-GRADUATED archived decisions for LLM semantic review."""
+    """Return compact table of non-GRADUATED archived decisions ordered newest-first for semantic review."""
     d = repo / "kratos/decisions/archive"
     if not d.is_dir():
         return []
+
+    last_ts_by_file: dict[str, int] = {}
+    nonce = uuid.uuid4().hex
+    rec_sep = f"\x1eKR{nonce}\x1e"
+    log_proc = run_git(
+        repo,
+        [
+            "log",
+            "-m",
+            "--first-parent",
+            f"--format={rec_sep}%at",
+            "--name-only",
+            "--no-renames",
+            "--",
+            "kratos/decisions/archive",
+        ],
+    )
+    if log_proc.returncode == 0:
+        for block in log_proc.stdout.split(rec_sep):
+            lines = [ln.strip() for ln in _split_lf(block) if ln.strip()]
+            if len(lines) < 2:
+                continue
+            try:
+                ts_val = int(lines[0])
+            except ValueError:
+                ts_val = 0
+            for fpath in lines[1:]:
+                norm = fpath.replace("\\", "/")
+                if norm not in last_ts_by_file:
+                    last_ts_by_file[norm] = ts_val
+
     entries: list[dict] = []
     for f in sorted(d.glob("*.md")):
         if f.name.upper().startswith("GRADUATED-"):
             continue
         try:
-            lines = f.read_text(encoding="utf-8", errors="replace").splitlines()[:25]
+            raw_lines = _split_lf(f.read_text(encoding="utf-8", errors="replace").lstrip("\ufeff"))[:35]
         except OSError:
             continue
-        title = next((ln.lstrip("# ").strip() for ln in lines if ln.strip().startswith("#")), f.stem)
-        premise = next(
+        start_idx = skip_yaml_frontmatter(raw_lines)
+        lines = raw_lines[start_idx:]
+        title_raw = next((ln.lstrip("# ").strip() for ln in lines if ln.strip().startswith("#")), f.stem)
+        title = re.sub(r"\s+", " ", title_raw).strip()[:100]
+        premise_raw = next(
             (
                 ln.strip()
                 for ln in lines
@@ -219,15 +267,24 @@ def scan_rejected_decisions(repo: Path) -> list[dict]:
             ),
             "",
         )
+        premise = re.sub(r"\s+", " ", premise_raw).strip()[:110]
+        rel = f"kratos/decisions/archive/{f.name}"
+        ts_val = last_ts_by_file.get(rel)
+        if ts_val is None:
+            try:
+                ts_val = int(f.stat().st_mtime)
+            except OSError:
+                ts_val = 0
         entries.append(
             {
-                "file": f"kratos/decisions/archive/{f.name}",
+                "file": rel,
                 "title": title,
-                "premise": premise[:110],
+                "premise": premise,
                 "explicit_rejected": f.name.upper().startswith("REJECTED-"),
+                "last_ts": ts_val,
             }
         )
-    entries.sort(key=lambda e: (not e["explicit_rejected"], e["file"]))
+    entries.sort(key=lambda e: (not e["explicit_rejected"], -e["last_ts"], e["file"]))
     return entries
 
 
@@ -280,7 +337,7 @@ def scan_stale_knowledge(repo: Path) -> list[dict]:
     )
     if log_proc.returncode == 0:
         for block in log_proc.stdout.split("\x1e"):
-            lines = [ln.strip() for ln in block.splitlines() if ln.strip()]
+            lines = [ln.strip() for ln in _split_lf(block) if ln.strip()]
             if not lines:
                 continue
             hdr = lines[0].split("\x1f", 1)
@@ -314,6 +371,7 @@ def scan_stale_knowledge(repo: Path) -> list[dict]:
         else:
             changed_since[sha] = set()
 
+    repo_res = repo.resolve()
     stale_ranked: list[tuple[int, int, str, list[str]]] = []
     for card_rel, anchors in anchored_cards:
         sha = card_last_sha.get(card_rel, "")
@@ -322,13 +380,28 @@ def scan_stale_knowledge(repo: Path) -> list[dict]:
         reasons: list[str] = []
         has_deleted = 0
         for anc in anchors:
-            anc_norm = posixpath.normpath(anc.replace("\\", "/")).lstrip("/")
+            raw_anc = anc.replace("\\", "/").strip()
+            if not raw_anc or raw_anc.startswith("/") or os.path.isabs(raw_anc) or re.match(r"^[A-Za-z]:", raw_anc):
+                continue  # Never probe out-of-repo host filesystem paths
+            anc_norm = posixpath.normpath(raw_anc)
             while anc_norm.startswith("./"):
                 anc_norm = anc_norm[2:]
             anc_norm = anc_norm.rstrip("/")
-            if anc_norm in ("", "."):
+            if (
+                anc_norm in ("", ".")
+                or anc_norm == ".."
+                or anc_norm.startswith("../")
+                or anc_norm.startswith("/")
+                or os.path.isabs(anc_norm)
+                or re.match(r"^[A-Za-z]:", anc_norm)
+            ):
                 continue
-            anc_path = repo / anc_norm
+            try:
+                anc_path = (repo_res / anc_norm).resolve()
+            except OSError:
+                continue
+            if not anc_path.is_relative_to(repo_res):
+                continue
             anc_key = anc_norm.lower() if os.name == "nt" else anc_norm
             if not anc_path.exists():
                 has_deleted = 1
@@ -368,6 +441,7 @@ def scan_backlog_status(repo: Path) -> dict | None:
     seen_first_table = False
     stop_counting = False
     actual_count = 0
+    unparsed_list_items = 0
 
     for ln in lines[start_idx:]:
         s = ln.strip()
@@ -407,16 +481,21 @@ def scan_backlog_status(repo: Path) -> dict | None:
                 cap = int(count_hits[-1].group(2))
             in_table_body = False
             continue
-        if vs.startswith("#") and seen_first_table:
+        if vs.startswith("#"):
             stop_counting = True
             in_table_body = False
             continue
         if stop_counting:
             continue
         if not vs.startswith("|"):
+            if LIST_ITEM_RE.match(vs):
+                unparsed_list_items += 1
             in_table_body = False
             continue
         if TABLE_SEP_RE.match(vs):
+            if not seen_first_table:
+                # Discard prose/rule bullets that appeared above the actual table header.
+                unparsed_list_items = 0
             in_table_body = True
             seen_first_table = True
             continue
@@ -439,6 +518,7 @@ def scan_backlog_status(repo: Path) -> dict | None:
         "near_threshold": near_threshold,
         "status": status,
         "count_drift": header_count is not None and header_count != actual_count,
+        "unparsed_list_items": unparsed_list_items,
     }
 
 
@@ -468,7 +548,7 @@ def analyze(
     file_stats: dict[str, dict] = defaultdict(lambda: {"ts": [], "added": 0, "deleted": 0})
 
     for c in commits:
-        day_key = datetime.fromtimestamp(c["ts"], tz=timezone.utc).strftime("%Y-%m-%d")
+        day_key = _fmt_day(c["ts"])
         by_day[day_key] += 1
         if c["subject"].startswith('Revert "'):
             git_reverts.append(c)
@@ -578,8 +658,18 @@ def analyze(
     }
 
 
+def _fmt_day(ts: int) -> str:
+    try:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d")
+    except (OSError, OverflowError, ValueError):
+        return f"ts:{ts}"
+
+
 def fmt_ts(ts: int) -> str:
-    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+    try:
+        return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+    except (OSError, OverflowError, ValueError):
+        return f"ts:{ts}"
 
 
 def render_text(report: dict, top_n: int = 5) -> str:
@@ -641,6 +731,10 @@ def render_text(report: dict, top_n: int = 5) -> str:
         if bl["count_drift"]:
             tags.append(
                 f"COUNT_DRIFT: header={bl['header_count']} != actual={bl['actual_count']} — sync title count"
+            )
+        if bl.get("unparsed_list_items", 0) > 0:
+            tags.append(
+                f"UNPARSED_LIST_ITEMS: {bl['unparsed_list_items']} list item(s) ignored — use Markdown table rows so cap is enforced"
             )
         suffix = f" **[{' | '.join(tags)}]**" if tags else " (OK)"
         lines.append(f"- Backlog (`{bl['file']}`): {bl['actual_count']} / {bl['cap']}{suffix}")

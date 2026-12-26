@@ -841,6 +841,92 @@ class LockedFromVerifyScopeTests(unittest.TestCase):
             self.assertIn("LOCK_ANCHOR_REMOVED", ft3)
             self.assertIn("LOCKED_TEST_MODIFIED", ft3)
 
+    def test_redteam_skip_worktree_and_assume_unchanged_caught_on_live_head_and_impl_only_hint(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(repo, {"src/auth.py": "def ok(): return False\n"}, "base")
+            red = commit_files(repo, {"tests/test_auth.py": "assert False\n"}, "red")
+            commit_files(
+                repo,
+                {"kratos/tracks/t1/plan.md": f"# Plan\n- [~] M1 `[red_lock: {red[:7]}]`\n"},
+                "plan",
+            )
+            commit_files(repo, {"src/auth.py": "def ok(): return True\n"}, "impl only")
+
+            # Impl-only wave (0 changed tests, active --guard + intact locks) stays FACTS_ONLY with clear hint
+            p_impl = run_scope(
+                repo,
+                "--base",
+                red,
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--test-glob",
+                "tests/*.py",
+                "--guard",
+                "skip",
+                "--assert",
+                "assert",
+            )
+            self.assertEqual(p_impl.returncode, 0, p_impl.stdout + p_impl.stderr)
+            self.assertIn("FACTS_ONLY", p_impl.stdout)
+            self.assertIn("active --guard/locks intact", p_impl.stdout)
+
+            # `--skip-worktree` tampering on disk MUST trigger HIDDEN_INDEX_FLAG + LOCKED_TEST_MODIFIED on live HEAD
+            run_git(repo, "update-index", "--skip-worktree", "tests/test_auth.py")
+            (repo / "tests" / "test_auth.py").write_text("assert True  # TAMPERED\n", encoding="utf-8")
+            p_sw = run_scope(
+                repo,
+                "--base",
+                base,
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--test-glob",
+                "tests/*.py",
+                "--guard",
+                "skip",
+                "--assert",
+                "assert",
+                "--json",
+            )
+            self.assertEqual(p_sw.returncode, 2, p_sw.stdout + p_sw.stderr)
+            ft = {f["type"] for f in json.loads(p_sw.stdout)["red_flags"]}
+            self.assertIn("HIDDEN_INDEX_FLAG", ft)
+            self.assertIn("LOCKED_TEST_MODIFIED", ft)
+
+            # Same for `--assume-unchanged`
+            run_git(repo, "update-index", "--no-skip-worktree", "tests/test_auth.py")
+            run_git(repo, "checkout", "--", "tests/test_auth.py")
+            run_git(repo, "update-index", "--assume-unchanged", "tests/test_auth.py")
+            (repo / "tests" / "test_auth.py").write_text("assert True  # ASSUME\n", encoding="utf-8")
+            p_au = run_scope(
+                repo,
+                "--base",
+                base,
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--json",
+            )
+            self.assertEqual(p_au.returncode, 2, p_au.stdout + p_au.stderr)
+            ft_au = {f["type"] for f in json.loads(p_au.stdout)["red_flags"]}
+            self.assertIn("HIDDEN_INDEX_FLAG", ft_au)
+            self.assertIn("LOCKED_TEST_MODIFIED", ft_au)
+
+            # Replacing locked file with a directory of the same name MUST flag LOCKED_TEST_MODIFIED (not intact)
+            (repo / "tests" / "test_auth.py").unlink()
+            (repo / "tests" / "test_auth.py").mkdir()
+            p_dir = run_scope(
+                repo,
+                "--base",
+                base,
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--json",
+            )
+            self.assertEqual(p_dir.returncode, 2, p_dir.stdout + p_dir.stderr)
+            ft_dir = {f["type"] for f in json.loads(p_dir.stdout)["red_flags"]}
+            self.assertIn("LOCKED_TEST_MODIFIED", ft_dir)
+
 
 if __name__ == "__main__":
     unittest.main()

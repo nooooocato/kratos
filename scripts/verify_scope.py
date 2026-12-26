@@ -32,7 +32,7 @@ import subprocess
 import sys
 from typing import NamedTuple
 
-from locked_tests import audit_locked_commits
+from locked_tests import audit_locked_commits, get_hidden_index_flags
 from protocol_gates import (
     PROTOCOL_REL,
     diff_protocol_gates,
@@ -269,6 +269,8 @@ def run_git(repo: Path, args: list[str], *, input_bytes: bytes | None = None) ->
                 "-c",
                 "core.quotepath=false",
                 "-c",
+                "core.longpaths=true",
+                "-c",
                 "diff.suppressBlankEmpty=false",
                 "-C",
                 str(repo),
@@ -286,6 +288,11 @@ def run_git(repo: Path, args: list[str], *, input_bytes: bytes | None = None) ->
             stderr=proc.stderr.decode("utf-8", errors="replace"),
         )
     except FileNotFoundError as exc:
+        if getattr(exc, "winerror", None) == 206:
+            raise RuntimeError(
+                f"git {' '.join(args[:2])} exceeded OS command-line length limit (WinError 206). "
+                "Next: pass large path lists via stdin instead of argv."
+            ) from exc
         raise RuntimeError("git executable not found on PATH. Next: install git.") from exc
     except subprocess.TimeoutExpired as exc:
         raise RuntimeError(
@@ -1025,6 +1032,20 @@ def analyze(
                     }
                 )
 
+    if auditing_live:
+        for flag_label, rel in get_hidden_index_flags(repo, run_git):
+            red_flags.append(
+                {
+                    "type": "HIDDEN_INDEX_FLAG",
+                    "file": rel,
+                    "line": None,
+                    "detail": (
+                        f"`{rel}` carries git index flag `{flag_label}` (hides on-disk edits from `git status`); "
+                        f"clear with `git update-index --no-{flag_label} -- {rel}` before Pass"
+                    ),
+                }
+            )
+
     inflight_marker = repo / ".work" / "integrator" / "red-inflight.json"
     if inflight_marker.is_file():
         inf_pre = ""
@@ -1082,6 +1103,7 @@ def analyze(
         head_sha=head_sha,
         worktree=worktree,
         run_git=run_git,
+        check_live_disk=(auditing_live and not worktree),
     )
     red_flags.extend(locked_flags)
 
@@ -1184,8 +1206,13 @@ def render_text(report: dict, top_n: int = 15) -> str:
         if p["assert"] and (
             c["tests"] == 0 or any("audited 0 text test lines" in h for h in report["hints"])
         ):
+            extra = (
+                " (active --guard/locks intact — expected for impl-only wave, otherwise check --test-glob)"
+                if (p["guard"] or report.get("locked_checks"))
+                else ""
+            )
             lines.append(
-                "- **STATUS: FACTS_ONLY (exit 0 — `--assert` audited 0 text test lines; NOT a clean audit)**"
+                f"- **STATUS: FACTS_ONLY (exit 0 — `--assert` audited 0 text test lines; NOT a clean audit{extra})**"
             )
         else:
             lines.append(

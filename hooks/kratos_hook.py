@@ -22,25 +22,34 @@ import tempfile
 
 _MAX_STDIN_BYTES = 4 * 1024 * 1024
 _MAX_WALK_UP = 32
-_HEAD_SCAN_BYTES = 65536
+_HEAD_SCAN_LINES = 64
+_HEAD_SCAN_BYTES = 512 * 1024
 _TAIL_CHUNK = 65536
-_TAIL_MAX_SCAN = 512 * 1024
+_TAIL_MAX_SCAN = 2 * 1024 * 1024
 _CLEAR_BELOW_TOKENS = 150_000
 _THRESHOLDS_K: tuple[int, ...] = (250, 350)
 
 _FLAGSHIP_MODEL_RE = re.compile(
-    r"(?:neon[\W_]*xhigh|carbon[\W_]*high|"
-    r"(?<![A-Za-z0-9])(?:opus|orchestrator)(?![A-Za-z0-9]))",
+    r"(?:(?<![A-Za-z])neon(?![A-Za-z])[^\n]{0,24}(?<![A-Za-z])xhigh(?![A-Za-z])|"
+    r"(?<![A-Za-z])carbon(?![A-Za-z])[^\n]{0,24}(?<![A-Za-z])high(?![A-Za-z])|"
+    r"(?<![A-Za-z])(?:opus|sonnet|orchestrator)(?![A-Za-z]))",
     re.IGNORECASE,
 )
 _EXEMPT_SWARM_NAME_RE = re.compile(r"^(?:monitor|narrator)(?:-\d+)?$", re.IGNORECASE)
 _MENTIONS_ONLY_TRUE_RE = re.compile(r"\bmentions_only\s*[:=]\s*true\b", re.IGNORECASE)
+_MENTIONS_ONLY_FALSE_RE = re.compile(r"\bmentions_only\s*[:=]\s*false\b", re.IGNORECASE)
 _EXEMPT_SUBAGENT_TYPES = frozenset({"image-generator"})
 _DENIED_SUBAGENT_MODELS = frozenset({"", "inherit", "auto", "default"})
+_AUTO_CALLER_MODELS = frozenset({"", "auto", "default"})
 _MENTIONS_GUARD_LINE = (
-    "[Kratos Guard] Wait via swarm_wait(mentions_only=true); "
-    "stay silent unless @mentioned."
+    "[Kratos Guard] Wait via swarm_wait(mentions_only=true) passing received max seq "
+    "to since (never own post seq); stay silent unless @mentioned."
 )
+
+
+def _models_doc_path() -> str:
+    plugin_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(plugin_root, "references", "agy-models.md").replace("\\", "/")
 
 
 def _as_int(val: object) -> int:
@@ -110,31 +119,33 @@ def is_child_session(payload: dict) -> bool:
     if not isinstance(tp, str) or not tp.strip():
         return False
     try:
+        saw_system_msg = False
         with open(tp.strip(), "rb") as f:
-            raw_line = f.readline(_HEAD_SCAN_BYTES)
-        if not raw_line:
-            return False
-        # Complete line check: parse JSON; if a giant step-0 line exceeded 64 KB, sniff prefix.
-        try:
-            row = json.loads(raw_line)
-        except ValueError:
-            head = raw_line[:512]
-            if b'"type":"USER_INPUT"' in head or b'"type": "USER_INPUT"' in head:
-                return False
-            return (
-                (b'"type":"SYSTEM_MESSAGE"' in head or b'"type": "SYSTEM_MESSAGE"' in head)
-                and (b'"source":"SYSTEM' in head or b'"source": "SYSTEM' in head)
-            )
-        if not isinstance(row, dict):
-            return False
-        rtype = row.get("type")
-        if rtype == "USER_INPUT":
-            return False
-        if rtype == "SYSTEM_MESSAGE" and row.get("source") in {"SYSTEM", "SYSTEM_SDK"}:
-            return True
+            for _ in range(_HEAD_SCAN_LINES):
+                raw_line = f.readline(_HEAD_SCAN_BYTES)
+                if not raw_line:
+                    break
+                # Drain remainder of oversized line so next readline lands on a real line boundary.
+                while not raw_line.endswith(b"\n"):
+                    extra = f.readline(_HEAD_SCAN_BYTES)
+                    if not extra or extra.endswith(b"\n"):
+                        break
+                try:
+                    row = json.loads(raw_line)
+                except ValueError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                rtype = row.get("type")
+                if rtype == "USER_INPUT":
+                    return False
+                if rtype == "PLANNER_RESPONSE":
+                    break
+                if rtype == "SYSTEM_MESSAGE" and row.get("source") in {"SYSTEM", "SYSTEM_SDK"}:
+                    saw_system_msg = True
+        return saw_system_msg
     except OSError:
         return False
-    return False
 
 
 def handle_pre_tool_use(payload: dict) -> dict:
@@ -159,7 +170,10 @@ def handle_pre_tool_use(payload: dict) -> dict:
         has_tasks = isinstance(tasks, list) and len(tasks) > 0
         if not has_brief and not has_tasks:
             return {}
-        if has_brief and _MENTIONS_ONLY_TRUE_RE.search(brief):
+        combined_text = (brief if has_brief else "") + "\n" + (
+            "\n".join(str(t) for t in tasks) if has_tasks else ""
+        )
+        if has_brief and _MENTIONS_ONLY_TRUE_RE.search(brief) and not _MENTIONS_ONLY_FALSE_RE.search(combined_text):
             return {}
         new_brief = (
             brief.rstrip() + "\n\n" + _MENTIONS_GUARD_LINE
@@ -170,6 +184,12 @@ def handle_pre_tool_use(payload: dict) -> dict:
 
     if name == "invoke_subagent":
         caller_model = str(payload.get("modelName") or "").strip()
+        if caller_model.lower() in _AUTO_CALLER_MODELS:
+            tp = payload.get("transcriptPath")
+            if isinstance(tp, str) and tp.strip():
+                inferred = _tail_latest_model(tp.strip())
+                if inferred:
+                    caller_model = inferred
         if not _FLAGSHIP_MODEL_RE.search(caller_model):
             return {}
         type_name = str(args.get("TypeName") or "").strip().lower()
@@ -183,7 +203,7 @@ def handle_pre_tool_use(payload: dict) -> dict:
                 "reason": (
                     f"Kratos Guard: caller runs on flagship model ({caller_model}); "
                     "do not leave invoke_subagent Model unset, 'inherit', 'auto', or 'default'. "
-                    "Pass an explicit Model per <plugin_dir>/references/agy-models.md "
+                    f"Pass an explicit Model per {_models_doc_path()} "
                     "(if cold verification genuinely requires the flagship tier, pass "
                     "its explicit model name instead of 'inherit')."
                 ),
@@ -191,6 +211,61 @@ def handle_pre_tool_use(payload: dict) -> dict:
         return {}
 
     return {}
+
+
+def _extract_model_from_row(row: dict) -> str:
+    """Extract a concrete (non-auto) model identifier from a PLANNER_RESPONSE row."""
+    for key in ("model", "modelName", "model_name"):
+        val = row.get(key)
+        if isinstance(val, str):
+            cleaned = val.strip()
+            if cleaned and cleaned.lower() not in _AUTO_CALLER_MODELS:
+                return cleaned
+    return ""
+
+
+def _tail_latest_model(transcript_path: str) -> str:
+    """Return latest concrete PLANNER_RESPONSE model name from transcript tail (for caller model='auto')."""
+    if not transcript_path:
+        return ""
+    try:
+        size = os.path.getsize(transcript_path)
+    except OSError:
+        return ""
+    if size <= 0:
+        return ""
+    try:
+        with open(transcript_path, "rb") as f:
+            pos = size
+            carry = b""
+            scanned = 0
+            while pos > 0 and scanned < _TAIL_MAX_SCAN:
+                step = min(_TAIL_CHUNK, pos)
+                pos -= step
+                scanned += step
+                f.seek(pos)
+                buf = f.read(step) + carry
+                lines = buf.splitlines()
+                if pos > 0 and lines:
+                    carry = lines[0]
+                    lines = lines[1:]
+                else:
+                    carry = b""
+                for raw in reversed(lines):
+                    if b'"PLANNER_RESPONSE"' not in raw:
+                        continue
+                    try:
+                        row = json.loads(raw)
+                    except ValueError:
+                        continue
+                    if not isinstance(row, dict) or row.get("type") != "PLANNER_RESPONSE":
+                        continue
+                    found = _extract_model_from_row(row)
+                    if found:
+                        return found
+    except OSError:
+        return ""
+    return ""
 
 
 def tail_context_tokens(transcript_path: str) -> int | None:

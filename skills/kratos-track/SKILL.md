@@ -1,8 +1,8 @@
 ---
 name: kratos-track
 description: >-
-  规划新大任务或架构重构、拆解需求矛盾并落盘 Tier-3 spec.md 与结果里程碑 plan.md 时使用；
-  1-2 文件小修直接走 Tiny Bypass，方向未明先走 kratos-spike。
+  规划新大任务、架构重构或拆解逻辑需求矛盾，落盘 Tier-3 spec.md 与结果里程碑 plan.md 时使用；
+  1-2 文件小修/零契约机械同步走 Tiny Bypass，目标未明或物理上限/瓶颈未知先走 kratos-spike。
 ---
 
 # Kratos Track（绕圈体检 + 矛盾拆弹 + 契约落盘）
@@ -20,7 +20,7 @@ description: >-
 - **Tiny Bypass / Spike**：按 `PROTOCOL.md §2` 直走，不硬建正式轨。
 - **Track（按需只读摸底）**：
   - 边界清晰且熟悉模块：跳过摸底直进 §3 落盘。
-  - 涉及陌生耦合、跨 `>=3` 模块、零命中知识卡或高品味敏感域：按 `agy-models.md` 分档（默认限 Gemini 系列），先派只读 `recon.md`（快准轻档）摸底落盘 `.work/recon.md`，可同轮并行派 `librarian.md`（低幻觉档）沉淀领域知识卡；若暴露重大架构分叉，提示是否先开 `kratos-council`。
+  - 涉及陌生耦合、跨 `>=3` 模块、零命中知识卡或高品味敏感域：按 `agy-models.md` 分档，先派只读 `recon.md`（快准轻档）摸底落盘 `.work/recon.md`，可同轮并行派 `librarian.md`（低幻觉档）沉淀领域知识卡；若暴露重大架构分叉，提示是否先开 `kratos-council`。
 
 ## 3. 矛盾拆弹（HITL #2）
 需求与解法唯一清晰时直接出草案，不凑假陪跑方案；否则只发 1 批高杠杆问题专拆两类冲突：

@@ -25,7 +25,7 @@ Coordinator 每次唤醒提供：波次类型（`skeleton` / `red` / `green`）�
 - **`RED_WAVE`（diff 审红 + 原地分离头两步令牌验红，保 `.gitignore` 工具链且不动分支）**：
   - **Step 1（diff 审查 + 原地分离头试跑，绝不动分支 ref）**：
     - 亲审各分片 `git diff --no-renames HEAD...<commit>`，确认**零生产源码**、正/负向具名断言（负向断言具体错误类型或消息）、无空断言裸调桩、无文件级/项级宽泛或无规则名行级 lint 抑制（如裸 `noqa`/`eslint-disable-next-line`）。
-    - 执行 `kratos_ctl.py merge-wave --wave red --manifest <json> --locks-from-plan <plan.md>`（命令放 manifest 或加可重复 `--lint-cmd`/`--test-cmd`；每条 `test_cmds` 均须非 `0`，恒绿自检放 `lint_cmds`）。脚本先 `checkout --detach` 在原地保留 `.venv`/`web/dist`/`target` 试跑，校验白名单/零旧锁/静态 `exit 0`/测试非 `0`，用 `refs/kratos/red-pending/*` 钉住 `tree_oid` 后必回滚并切回原分支（强杀残账由 `red-inflight.json` 阻断并提示 `rollback-wave`），返回 `STATUS: AWAITING_CONFIRM`、尾日志与绑定 manifest/locks/log 哈希的 `CONFIRM_TOKEN`。
+    - 执行 `kratos_ctl.py merge-wave --wave red --manifest <json> --locks-from-plan <plan.md>`（命令放 manifest 或加 `--lint-cmd`/`--test-cmd`；每条 `test_cmds` 均须非 `0`，恒绿自检放 `lint_cmds`）。脚本在原地分离头校验白名单/锁测/静态与红灯后回滚并返回 `STATUS: AWAITING_CONFIRM`、尾日志与 `CONFIRM_TOKEN`（异常中断按报错跑 `rollback-wave`）。
   - **Step 2（语义核验后落盘）**：核对尾日志确认每条新增用例均由**显式断言或未实现桩**触发（排除 `ImportError`/语法/框架崩）后，带 **`--wave red`** `--manifest <json> --locks-from-plan <plan.md> --confirm-token <token> --message "<msg>"` 复调（无需重跑命令），原子提交单次非 merge `<red_sha>`；不合格直接回传 `BOUNCE`。
 - **`GREEN_WAVE`（单轨批验绿，失败一律整波回滚）**：
   - 执行 `kratos_ctl.py merge-wave --wave green --manifest <json> --locks-from-plan <plan.md> --message "<msg>"`（命令放 manifest 或加 `--lint-cmd`/`--test-cmd`）。脚本在构建前自动调 `verify_scope.py` 拦截本波锁测/门禁篡改；若仅存在早于 `<PRE_WAVE>` 的 `LOCKED_TEST_MODIFIED`（合法 `[TEST_DISPUTE]` 历史锚点），脚本自动放行并输出 `PRE_WAVE_LOCKED_NOTICES`，合流员须在摘要中显式列文件名留待冷 `e2a-verifier` 核对 `git notes`。
@@ -38,4 +38,4 @@ Coordinator 每次唤醒提供：波次类型（`skeleton` / `red` / `green`）�
   - `COMMIT: <7-char-sha>`（成功时必填；`RED_WAVE` 附锁测文件数与真红灯摘要；若有 `PRE_WAVE_LOCKED_NOTICES` 必列文件名）
   - `BOUNCED: <worker|BASELINE> -> <file[:line]> <1-line root cause>`（无则省略）
   - `CHECKS: <cmd> (exit <code>, <1-line summary>)` 与 `LOG: <path>`
-- 看板发帖（含 `BLOCKED`）一律 `@coordinator` 开头、禁 `@` 他席/`@all`；同 Phase 复用时交稿后结束本轮待命（若调 `swarm_wait` 须 `mentions_only=true` 且仅传消费唤醒批最大 `seq`，禁传自身发帖 `seq`）。**仅响应主持人 `@<本席>`，其余唤醒（含 `@all`/他席/`monitor`）一律静默忽略、禁发帖并结束本轮待命。**
+- 看板发帖（含 `BLOCKED`）一律 `@coordinator` 开头、禁 `@` 他席/`@all`；同 Phase 复用时交稿后结束本轮待命（若调 `swarm_wait`，`since` 仅传消费唤醒批最大 `seq`，禁传自身发帖 `seq`），**仅响应主持人 `@<本席>`，其余唤醒一律静默忽略禁发帖**。

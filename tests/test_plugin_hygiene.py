@@ -516,6 +516,19 @@ class PluginWiringAnalyzerTddTests(unittest.TestCase):
         orphans = {f.path for f in report.findings if f.code == "ORPHAN_HOOK_SCRIPT"}
         self.assertEqual(orphans, {"hooks/dead.py", "hooks/dead.sh"})
 
+    def test_catches_empty_model_table_silently_disabling_ssot_guard(self) -> None:
+        files = minimal_valid_plugin()
+        # Even with a second bold table below, primary table losing bold codenames MUST report EMPTY_MODEL_TABLE
+        files["references/agy-models.md"] = (
+            "# Models\n"
+            "| `Gemini Neon` | High |\n\n"
+            "## Other Table\n"
+            "| **Architect** | default |\n"
+        )
+        files["skills/kratos-alpha/SKILL.md"] += "\nSee `agy-models.md`.\n"
+        report = self._run(files)
+        self.assertIn("EMPTY_MODEL_TABLE", finding_codes(report))
+
 
 if __name__ == "__main__":
     if "--graph" in sys.argv:

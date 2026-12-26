@@ -17,7 +17,7 @@ CORE_LEVELS = ("L0", "L1", "L2", "L3", "L4")
 ALL_LEVELS = ("L0", "L1", "L1.5", "L2", "L3", "L4")
 
 FENCE_OPEN_RE = re.compile(r"^(`{3,}|~{3,})")
-SEC5_HEADING_RE = re.compile(r"^##\s+5(?:[\.、]|\s|$)")
+SEC5_HEADING_RE = re.compile(r"^##\s+5(?:\.(?![A-Za-z0-9])|、|\s|$)")
 ANY_H12_RE = re.compile(r"^#{1,2}\s+")
 GATE_LINE_RE = re.compile(
     r"^[-*]\s+(?:\*{1,2}|`)?(L(?:1\.5|0|1|2|3|4))(?:\*{1,2}|`)?(?=\s|[:：]|$)(.*)$",
@@ -89,18 +89,30 @@ def strip_html_comments_line(line: str, in_comment: bool) -> tuple[str, bool]:
 
 
 def skip_yaml_frontmatter(lines: list[str]) -> int:
-    """Skip leading YAML frontmatter only when line 0 is `---` and body has kv pairs without `#` headings."""
+    """Skip leading YAML frontmatter when line 0 is `---` and body contains only YAML lines + kv pairs."""
     if not lines or lines[0].strip() != "---":
         return 0
     has_kv = False
     for idx in range(1, len(lines)):
-        s = lines[idx].strip()
+        raw = lines[idx]
+        s = raw.strip()
         if s in ("---", "..."):
             return idx + 1 if has_kv else 0
-        if s.startswith("#"):
+        if not s:
+            continue
+        if s.startswith(("|", "<!--")):
             return 0
-        if ":" in s and not s.startswith("|"):
+        if s.startswith("#"):
+            # Markdown H2+ headings inside `---` blocks indicate horizontal rules, not YAML comments.
+            if s.startswith("##"):
+                return 0
+            continue
+        if raw[0] in (" ", "\t") or s.startswith("- "):
+            continue
+        if re.match(r"^[A-Za-z0-9_.\-]+\s*:", s):
             has_kv = True
+            continue
+        return 0
     return 0
 
 

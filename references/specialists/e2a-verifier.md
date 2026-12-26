@@ -13,7 +13,7 @@
 - **亲自扫域**：核阅 `git notes` 豁免/争议记录并亲自执行（无活跃 Track 仅审指定范围时省 `--locks-from-plan`）：
   `python -B <plugin_dir>/scripts/verify_scope.py --repo . --base <base_sha> --locks-from-plan <plan.md>`
   - 禁轻信作者热会话预跑输出；零词表自引导，按本仓技术栈补 `--test-glob`/`--interactive`/`--guard`/`--assert`（含内联测试如 Rust `#[cfg(test)]` 时须把对应源码纳入 `--test-glob`）。
-  - `FACTS_ONLY` 不算已审通过，`exit 2 = ATTENTION` 为机械红旗而非脚本报错；无脚本则直接核查 `git diff`。
+  - `FACTS_ONLY` 不算已审通过（纯实现波未改测试文件时 `--assert` 命中 0 文件仍标 `FACTS_ONLY`，核对 `--guard` 无误且 `Locked tests audited` 为 `intact` 即可），`exit 2 = ATTENTION` 为机械红旗而非脚本报错；无脚本则直接核查 `git diff`。
 
 ## 3. 五条硬不变量
 1. **能力匹配**：不把运行时/集成验真丢给只读代理糊弄。

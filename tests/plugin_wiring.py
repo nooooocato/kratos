@@ -286,24 +286,32 @@ def _rel(path: Path, root: Path) -> str:
 
 
 def extract_model_codenames(agy_models_text: str) -> list[str]:
-    """Dynamically extract concrete sub-model codenames from agy-models.md table (zero mirror)."""
+    """Dynamically extract concrete sub-model codenames from the primary model table in agy-models.md."""
     codenames: set[str] = set()
+    in_first_table = False
     for line in agy_models_text.splitlines():
-        m = _MODEL_TABLE_ROW_RE.match(line.strip())
+        s = line.strip()
+        if s.startswith("|"):
+            in_first_table = True
+        elif in_first_table:
+            break
+        if not in_first_table:
+            continue
+        m = _MODEL_TABLE_ROW_RE.match(s)
         if not m:
             continue
         full = m.group(1).strip()
-        raw = re.sub(r"\s*\([^)]*\)", "", full).strip()
+        raw = re.sub(r"\s*[\(（][^\)）]*[\)）]", "", full).strip()
         for fam in _BROAD_MODEL_FAMILIES:
             if raw.startswith(f"{fam} "):
                 raw = raw[len(fam) + 1 :].strip()
         if not raw or raw in _BROAD_MODEL_FAMILIES or raw in _GENERIC_MODEL_WORDS:
             continue
         codenames.add(raw)
-        # Also catch versionless partner tier names like "Opus" / "Sonnet" from "Opus 5.5"
-        first_tok = raw.split()[0]
-        if first_tok != raw and len(first_tok) >= 4:
-            codenames.add(first_tok)
+        # Also catch versionless partner tier names like "Opus" / "Sonnet" from "Opus 5.5" or "5.5 Opus"
+        for tok in raw.split():
+            if tok != raw and len(tok) >= 4 and re.search(r"[A-Za-z]", tok) and tok not in _BROAD_MODEL_FAMILIES and tok not in _GENERIC_MODEL_WORDS:
+                codenames.add(tok)
     return sorted(codenames)
 
 
@@ -581,7 +589,15 @@ def analyze_plugin(
     if models_rel in cleaned_docs:
         codenames = extract_model_codenames(cleaned_docs[models_rel])
         report.model_codenames = codenames
-        if codenames:
+        if not codenames:
+            report.findings.append(
+                AuditFinding(
+                    "EMPTY_MODEL_TABLE",
+                    models_rel,
+                    "no concrete sub-model codenames extracted from model table (SSOT guard disabled)",
+                )
+            )
+        else:
             code_rx = re.compile(
                 r"(?<![A-Za-z0-9_])(" + "|".join(re.escape(c) for c in codenames) + r")(?![A-Za-z0-9_])",
                 re.IGNORECASE,

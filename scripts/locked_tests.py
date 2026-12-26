@@ -29,6 +29,64 @@ STATUS_VERBS = {
 }
 
 
+def get_hidden_index_flags(repo: Path, run_git: GitRunner) -> list[tuple[str, str]]:
+    """Return [(flag_label, rel_path)] for tracked files carrying skip-worktree (`S`/`s`) or assume-unchanged (lowercase)."""
+    proc = run_git(repo, ["ls-files", "-v", "-z"])
+    if proc.returncode != 0:
+        return []
+    flagged: list[tuple[str, str]] = []
+    for entry in proc.stdout.split("\0"):
+        if len(entry) < 3 or entry[1] != " ":
+            continue
+        code = entry[0]
+        rel = entry[2:].replace("\\", "/")
+        # Lowercase 's' means BOTH skip-worktree AND assume-unchanged are set; emit both flags!
+        if code in ("S", "s"):
+            flagged.append(("skip-worktree", rel))
+        if code.islower():
+            flagged.append(("assume-unchanged", rel))
+    return flagged
+
+
+def _audit_live_disk_locked_files(
+    repo: Path,
+    lock_sha: str,
+    locked_files: list[str],
+    already_detected: set[str],
+    run_git: GitRunner,
+) -> dict[str, tuple[str, str]]:
+    """Hash on-disk locked files vs lock commit tree OIDs (defeats --skip-worktree / --assume-unchanged)."""
+    tree_entries = _read_tree_entries(repo, lock_sha, run_git)
+    disk_tampered: dict[str, tuple[str, str]] = {}
+    to_hash: list[str] = []
+    for rel in locked_files:
+        if rel in already_detected:
+            continue
+        entry = tree_entries.get(rel)
+        if entry is None:
+            continue
+        expected_mode, _ = entry
+        fp = repo / rel
+        if not fp.exists() and not fp.is_symlink():
+            disk_tampered[rel] = ("D", "deleted on disk")
+        elif expected_mode == "120000" and not fp.is_symlink():
+            disk_tampered[rel] = ("T", "symlink replaced on disk")
+        elif expected_mode != "120000" and fp.is_symlink():
+            disk_tampered[rel] = ("T", "file replaced with symlink on disk")
+        elif fp.is_file() and not fp.is_symlink():
+            to_hash.append(rel)
+        else:
+            disk_tampered[rel] = ("T", "locked file replaced by directory/special file on disk")
+
+    disk_oids = _hash_worktree_files(repo, to_hash, run_git)
+    for rel in to_hash:
+        expected_oid = tree_entries[rel][1]
+        actual_oid = disk_oids.get(rel)
+        if actual_oid is not None and actual_oid != expected_oid:
+            disk_tampered[rel] = ("M", "disk content differs (bypassed index)")
+    return disk_tampered
+
+
 def _parse_nul_pairs(stdout: str) -> list[tuple[str, str]]:
     tokens = stdout.split("\0")
     if tokens and tokens[-1] == "":
@@ -181,6 +239,8 @@ def audit_locked_commits(
     head_sha: str,
     worktree: bool,
     run_git: GitRunner,
+    *,
+    check_live_disk: bool = False,
 ) -> tuple[list[str], list[dict], list[dict], int]:
     """Audit `--locked-from` commits and return (resolved_short_shas, checks, red_flags, total_locked)."""
     resolved_short: list[str] = []
@@ -308,34 +368,9 @@ def audit_locked_commits(
             idx_changes = _collect_diff_changes(
                 repo, lock_sha, ["--cached", lock_sha], locked_files_set, run_git
             )
-            # Also compare Git-hashed on-disk OIDs to defeat `git update-index --assume-unchanged`
-            # while respecting Windows `core.autocrlf` normalization.
-            tree_entries = _read_tree_entries(repo, lock_sha, run_git)
-            disk_tampered: dict[str, tuple[str, str]] = {}
-            to_hash: list[str] = []
-            for rel in locked_files:
-                if rel in wt_changes:
-                    continue
-                entry = tree_entries.get(rel)
-                if entry is None:
-                    continue
-                expected_mode, _ = entry
-                fp = repo / rel
-                if not fp.exists() and not fp.is_symlink():
-                    disk_tampered[rel] = ("D", "deleted on disk")
-                elif expected_mode == "120000" and not fp.is_symlink():
-                    disk_tampered[rel] = ("T", "symlink replaced on disk")
-                elif expected_mode != "120000" and fp.is_symlink():
-                    disk_tampered[rel] = ("T", "file replaced with symlink on disk")
-                elif fp.is_file() and not fp.is_symlink():
-                    to_hash.append(rel)
-
-            disk_oids = _hash_worktree_files(repo, to_hash, run_git)
-            for rel in to_hash:
-                expected_oid = tree_entries[rel][1]
-                actual_oid = disk_oids.get(rel)
-                if actual_oid is not None and actual_oid != expected_oid:
-                    disk_tampered[rel] = ("M", "disk content differs (bypassed index)")
+            disk_tampered = _audit_live_disk_locked_files(
+                repo, lock_sha, locked_files, set(wt_changes), run_git
+            )
 
             for rel in locked_files:
                 in_wt = rel in wt_changes or rel in disk_tampered
@@ -369,24 +404,44 @@ def audit_locked_commits(
             changes = _collect_diff_changes(
                 repo, lock_sha, [lock_sha, head_sha], locked_files_set, run_git
             )
+            disk_tampered = (
+                _audit_live_disk_locked_files(repo, lock_sha, locked_files, set(changes), run_git)
+                if check_live_disk
+                else {}
+            )
             for rel in locked_files:
-                if rel not in changes:
-                    continue
-                st, stat_str = changes[rel]
-                verb = STATUS_VERBS.get(st, f"changed ({st})")
-                modified_list.append({"file": rel, "status": st, "stat": stat_str})
-                red_flags.append(
-                    {
-                        "type": "LOCKED_TEST_MODIFIED",
-                        "file": rel,
-                        "line": None,
-                        "locked_from": short_sha,
-                        "detail": (
-                            f"`{rel}` locked at `{short_sha}` was {verb} ({stat_str}); "
-                            "verify approved [TEST_DISPUTE] / git note"
-                        ),
-                    }
-                )
+                if rel in changes:
+                    st, stat_str = changes[rel]
+                    verb = STATUS_VERBS.get(st, f"changed ({st})")
+                    modified_list.append({"file": rel, "status": st, "stat": stat_str})
+                    red_flags.append(
+                        {
+                            "type": "LOCKED_TEST_MODIFIED",
+                            "file": rel,
+                            "line": None,
+                            "locked_from": short_sha,
+                            "detail": (
+                                f"`{rel}` locked at `{short_sha}` was {verb} ({stat_str}); "
+                                "verify approved [TEST_DISPUTE] / git note"
+                            ),
+                        }
+                    )
+                elif rel in disk_tampered:
+                    st, stat_str = disk_tampered[rel]
+                    verb = STATUS_VERBS.get(st, f"changed ({st})")
+                    modified_list.append({"file": rel, "status": st, "stat": f"on disk: {stat_str}"})
+                    red_flags.append(
+                        {
+                            "type": "LOCKED_TEST_MODIFIED",
+                            "file": rel,
+                            "line": None,
+                            "locked_from": short_sha,
+                            "detail": (
+                                f"`{rel}` locked at `{short_sha}` was {verb} on disk ({stat_str}); "
+                                "verify approved [TEST_DISPUTE] / git note"
+                            ),
+                        }
+                    )
 
         checks.append(
             {

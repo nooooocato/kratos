@@ -36,7 +36,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from locked_tests import _parse_nul_pairs, collect_locked_files  # noqa: E402
+from locked_tests import _parse_nul_pairs, collect_locked_files, get_hidden_index_flags  # noqa: E402
 from verify_scope import (  # noqa: E402
     HEX_SHA_RE,
     analyze as analyze_scope,
@@ -46,8 +46,47 @@ from verify_scope import (  # noqa: E402
 )
 
 ROOT_GOVERNANCE_FILES: frozenset[str] = frozenset(
-    {"agents.md", "protocol.md", "tracks.md", "backlog.md", "spec.md", "plan.md"}
+    {
+        "agents.md",
+        "agents.local.md",
+        "gemini.md",
+        "protocol.md",
+        "tracks.md",
+        "backlog.md",
+        "spec.md",
+        "plan.md",
+        ".gitattributes",
+        ".gitmodules",
+    }
 )
+ANY_DEPTH_GOVERNANCE_NAMES: frozenset[str] = frozenset(
+    {"agents.md", "agents.local.md", "gemini.md", ".gitattributes"}
+)
+GOVERNANCE_PREFIXES: tuple[str, ...] = (
+    "kratos/",
+    ".agents/",
+    ".agent/",
+    "_agents/",
+    "_agent/",
+    ".githooks/",
+)
+_WIN_CMD_NOT_FOUND_RE = re.compile(
+    r"(?:is not recognized as an internal or external command|不是内部或外部命令)",
+    re.IGNORECASE,
+)
+
+
+def _decode_process_output(raw: bytes) -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        if os.name == "nt":
+            for enc in ("oem", "mbcs"):
+                try:
+                    return raw.decode(enc)
+                except (LookupError, UnicodeDecodeError):
+                    pass
+        return raw.decode("utf-8", errors="replace")
 TOKEN_RE = re.compile(r"^([0-9a-f]{40}):([0-9a-f]{16})$")
 RED_PENDING_REF_PREFIX = "refs/kratos/red-pending/"
 WINDOWS_BATCH_SUFFIXES: frozenset[str] = frozenset({".cmd", ".bat", ".btm"})
@@ -77,24 +116,29 @@ def resolve_repo_root(repo: Path) -> Path:
 
 
 def _norm_repo_path(rel: str) -> str:
-    norm = rel.replace("\\", "/")
-    while norm.startswith("./"):
-        norm = norm[2:]
+    norm = re.sub(r"/+", "/", rel.replace("\\", "/"))
+    while norm.startswith("./") or norm.startswith("/"):
+        norm = norm[2:] if norm.startswith("./") else norm[1:]
     return norm
 
 
 def is_governance_path(rel: str, extra_protected: set[str] | None = None) -> bool:
     norm = _norm_repo_path(rel)
     low = norm.lower()
-    if low in ROOT_GOVERNANCE_FILES or low.startswith("kratos/"):
+    basename = low.rsplit("/", 1)[-1]
+    if (
+        low in ROOT_GOVERNANCE_FILES
+        or basename in ANY_DEPTH_GOVERNANCE_NAMES
+        or low.startswith(GOVERNANCE_PREFIXES)
+    ):
         return True
-    if extra_protected and low in {p.lower() for p in extra_protected}:
+    if extra_protected and low in {_norm_repo_path(p).lower() for p in extra_protected}:
         return True
     return False
 
 
 def _glob_to_regex(pattern: str) -> re.Pattern[str]:
-    """Compile path-anchored glob where `*`/`?` never cross `/` and `**` matches across dirs."""
+    """Compile path-anchored glob where `*`/`?` and intra-segment `**` never cross `/`; only whole-segment `**` crosses dirs."""
     out: list[str] = ["^"]
     i = 0
     n = len(pattern)
@@ -102,11 +146,17 @@ def _glob_to_regex(pattern: str) -> re.Pattern[str]:
         c = pattern[i]
         if c == "*":
             if i + 1 < n and pattern[i + 1] == "*":
-                if i + 2 < n and pattern[i + 2] == "/":
+                at_seg_start = i == 0 or pattern[i - 1] == "/"
+                if at_seg_start and i + 2 < n and pattern[i + 2] == "/":
                     out.append("(?:[^/]+/)*")
                     i += 3
                     continue
-                out.append(".*")
+                if at_seg_start and i + 2 == n:
+                    out.append(".*")
+                    i += 2
+                    continue
+                # Intra-segment `**` (e.g. `src/auth**` or `src/**.py`) must NOT cross `/`.
+                out.append("[^/]*")
                 i += 2
                 continue
             out.append("[^/]*")
@@ -164,6 +214,9 @@ def get_dirty_paths(repo: Path, *, ignore_work_dir: bool = False) -> list[str]:
         if ignore_work_dir and code == "??" and (path_part == ".work" or path_part.startswith(".work/")):
             continue
         dirty.append(ln.strip())
+    for flag_label, rel in get_hidden_index_flags(repo, run_git):
+        tag = "S" if flag_label == "skip-worktree" else "h"
+        dirty.append(f"{tag}  {rel} ({flag_label})")
     return dirty
 
 
@@ -372,8 +425,11 @@ def run_shell_command(
     timeout_sec: int,
     *,
     env_overrides: dict[str, str | None] | None = None,
-) -> tuple[int, str, bool]:
-    """Run string (shell=True) or argv list (shell=False) with kernel Job Object / pgid tree reaping."""
+) -> tuple[int, str, bool, bool]:
+    """Run string (shell=True) or argv list (shell=False) with kernel Job Object / pgid tree reaping.
+
+    Returns `(exit_code, combined_output, timed_out, spawn_failed)`.
+    """
     use_shell = isinstance(command, str)
     exec_target: str | list[str] = (
         command if use_shell else _prepare_argv_for_exec(command, cwd, env_overrides)
@@ -399,12 +455,21 @@ def run_shell_command(
             proc = subprocess.Popen(exec_target, **kwargs)
         except OSError as exc:
             cmd_disp = _format_cmd_spec(command)
-            return 127, f"[kratos_ctl] failed to spawn command `{cmd_disp}`: {exc}\n", False
+            return 127, f"[kratos_ctl] failed to spawn command `{cmd_disp}`: {exc}\n", False, True
 
         _win32_assign_and_close_job(job, proc, close=False)
         try:
             out_bytes, _ = proc.communicate(timeout=timeout_sec)
-            return proc.returncode, out_bytes.decode("utf-8", errors="replace"), False
+            out_text = _decode_process_output(out_bytes)
+            shell_spawn_failed = False
+            if use_shell:
+                if os.name == "nt":
+                    shell_spawn_failed = proc.returncode == 9009 or (
+                        proc.returncode == 1 and bool(_WIN_CMD_NOT_FOUND_RE.search(out_text))
+                    )
+                else:
+                    shell_spawn_failed = proc.returncode in (126, 127)
+            return proc.returncode, out_text, False, shell_spawn_failed
         except subprocess.TimeoutExpired:
             _kill_process_tree(proc)
             try:
@@ -413,7 +478,12 @@ def run_shell_command(
                 out_bytes = b""
             text = out_bytes.decode("utf-8", errors="replace")
             cmd_disp = _format_cmd_spec(command)
-            return 124, f"{text}\n[kratos_ctl] command timed out after {timeout_sec}s: {cmd_disp}\n", True
+            return (
+                124,
+                f"{text}\n[kratos_ctl] command timed out after {timeout_sec}s: {cmd_disp}\n",
+                True,
+                False,
+            )
     finally:
         # Closing Win32 Job Object kills ALL surviving child/grandchild processes atomically (zero PID reuse);
         # on POSIX, killpg reaps the session group cleanly.
@@ -479,8 +549,13 @@ def _reattach_branch_if_needed(repo: Path, orig_branch: str) -> None:
     )
 
 
-def _prune_pending_red_refs_for_pre_wave(repo: Path, pre_sha: str) -> None:
-    """Clean orphaned `refs/kratos/red-pending/*` whose commit parent is `pre_sha` (on explicit rollback)."""
+def _prune_pending_red_refs_for_pre_wave(
+    repo: Path,
+    pre_sha: str,
+    *,
+    keep_ref: str = "",
+) -> None:
+    """Clean orphaned `refs/kratos/red-pending/*` rooted at `pre_sha` or any older ancestor of `pre_sha`."""
     ls = run_git(repo, ["for-each-ref", "--format=%(refname) %(objectname)", RED_PENDING_REF_PREFIX])
     if ls.returncode != 0:
         return
@@ -489,9 +564,36 @@ def _prune_pending_red_refs_for_pre_wave(repo: Path, pre_sha: str) -> None:
         if len(parts) != 2:
             continue
         refname, oid = parts
+        if keep_ref and refname == keep_ref:
+            continue
         par = run_git(repo, ["rev-list", "--parents", "-n", "1", oid])
-        if par.returncode == 0 and pre_sha in par.stdout.strip().split()[1:]:
+        if par.returncode != 0:
+            continue
+        parents = par.stdout.strip().split()[1:]
+        is_stale_ancestor = pre_sha in parents or any(
+            run_git(repo, ["merge-base", "--is-ancestor", p, pre_sha]).returncode == 0
+            for p in parents
+        )
+        if is_stale_ancestor:
             run_git(repo, ["update-ref", "-d", refname])
+            tree_prefix = refname[len(RED_PENDING_REF_PREFIX) :]
+            if tree_prefix:
+                (repo / ".work" / "integrator" / f"red-token-{tree_prefix}.json").unlink(missing_ok=True)
+
+
+def _clear_hidden_index_flags(repo: Path) -> None:
+    """Remove skip-worktree / assume-unchanged bits via `-z --stdin` (immune to Win32 32KB argv limit)."""
+    hidden = get_hidden_index_flags(repo, run_git)
+    if not hidden:
+        return
+    skip_paths = sorted({rel for flag, rel in hidden if flag == "skip-worktree"})
+    assume_paths = sorted({rel for flag, rel in hidden if flag == "assume-unchanged"})
+    if skip_paths:
+        payload = ("\0".join(skip_paths) + "\0").encode("utf-8")
+        run_git(repo, ["update-index", "--no-skip-worktree", "-z", "--stdin"], input_bytes=payload)
+    if assume_paths:
+        payload = ("\0".join(assume_paths) + "\0").encode("utf-8")
+        run_git(repo, ["update-index", "--no-assume-unchanged", "-z", "--stdin"], input_bytes=payload)
 
 
 def _remove_squash_msg(repo: Path) -> bool:
@@ -554,6 +656,9 @@ def rollback_wave(
                     f"Next: switch back to `{orig_branch}` or verify state before rollback."
                 )
 
+    # Clear skip-worktree / assume-unchanged bits BEFORE reset so git reset --hard overwrites tampered disk files.
+    _clear_hidden_index_flags(repo)
+
     # Check SQUASH_MSG before reset (modern git reset --hard may remove it automatically) and
     # still unlink after reset so older git/abort states never leave it behind.
     removed_squash = _remove_squash_msg(repo)
@@ -576,14 +681,15 @@ def rollback_wave(
     removed_squash = _remove_squash_msg(repo) or removed_squash
     clean_proc = None
     for attempt in range(3):
-        clean_proc = run_git(repo, ["clean", "-fd", "-e", ".work/"])
+        # Double `-f` cleans untracked nested `.git` dirs; leading `/` anchors exclude to root `.work/` only.
+        clean_proc = run_git(repo, ["clean", "-ffd", "-e", "/.work/"])
         if clean_proc.returncode == 0:
             break
         if attempt < 2:
             time.sleep(0.3)
     assert clean_proc is not None
     if clean_proc.returncode != 0:
-        raise RuntimeError(f"git clean -fd -e .work/ failed: {clean_proc.stderr.strip()}")
+        raise RuntimeError(f"git clean -ffd -e /.work/ failed: {clean_proc.stderr.strip()}")
 
     dirty = get_dirty_paths(repo, ignore_work_dir=True)
     if dirty:
@@ -605,7 +711,7 @@ def rollback_wave(
     }
 
     if rerun_cmd:
-        rc, out, timed_out = run_shell_command(repo, rerun_cmd, timeout_sec)
+        rc, out, timed_out, _spawn_failed = run_shell_command(repo, rerun_cmd, timeout_sec)
         log_path = _write_log(repo, "pre-wave-rerun", f"$ {rerun_cmd}\n\n{out}")
         result["pre_wave_check"] = {
             "command": rerun_cmd,
@@ -805,6 +911,15 @@ def _preflight_shards(
                         "detail": f"`{worker}` added/modified git symlink `{rel}` (mode 120000 forbidden in wave shards)",
                     }
                 )
+            elif status != "D" and new_mode == "160000":
+                violations.append(
+                    {
+                        "worker": worker,
+                        "code": "SUBMODULE_FORBIDDEN",
+                        "file": rel,
+                        "detail": f"`{worker}` added/modified gitlink submodule `{rel}` (mode 160000 forbidden in wave shards)",
+                    }
+                )
             elif is_governance_path(rel, extra_protected):
                 violations.append(
                     {
@@ -911,6 +1026,15 @@ def _post_merge_path_audit(
                     "detail": f"post-merge diff added/modified git symlink `{rel}` (mode 120000 forbidden)",
                 }
             )
+        elif status != "D" and new_mode == "160000":
+            violations.append(
+                {
+                    "worker": "(post-merge)",
+                    "code": "SUBMODULE_FORBIDDEN",
+                    "file": rel,
+                    "detail": f"post-merge diff added/modified gitlink submodule `{rel}` (mode 160000 forbidden)",
+                }
+            )
         elif is_governance_path(rel, extra_protected):
             violations.append(
                 {
@@ -954,14 +1078,21 @@ def _run_cmd_sequence(
     all_ok = True
     for cmd in commands:
         cmd_disp = _format_cmd_spec(cmd)
-        rc, out, timed_out = run_shell_command(cwd, cmd, timeout_sec, env_overrides=env_overrides)
-        passed = (rc != 0 and not timed_out) if expect_nonzero else (rc == 0 and not timed_out)
-        log_chunks.append(f"$ {cmd_disp}\n[exit={rc} timed_out={timed_out}]\n{out}\n")
+        rc, out, timed_out, spawn_failed = run_shell_command(
+            cwd, cmd, timeout_sec, env_overrides=env_overrides
+        )
+        passed = (
+            (rc != 0 and not timed_out and not spawn_failed)
+            if expect_nonzero
+            else (rc == 0 and not timed_out and not spawn_failed)
+        )
+        log_chunks.append(f"$ {cmd_disp}\n[exit={rc} timed_out={timed_out} spawn_failed={spawn_failed}]\n{out}\n")
         checks.append(
             {
                 "command": cmd_disp,
                 "exit_code": rc,
                 "timed_out": timed_out,
+                "spawn_failed": spawn_failed,
                 "expected": "non-zero" if expect_nonzero else "0",
                 "passed": passed,
                 "tail": _tail_lines(out, 10),
@@ -1198,13 +1329,12 @@ def merge_wave(
                     "pre_wave": pre_sha[:12],
                     "conflict": conflict,
                 }
-            wip_head = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
             tree_proc = run_git(repo, ["rev-parse", "HEAD^{tree}"])
             if tree_proc.returncode != 0:
                 raise RuntimeError(f"failed to read merged tree OID: {tree_proc.stderr.strip()}")
             tree_oid = tree_proc.stdout.strip()
 
-            post_v, _ = _post_merge_path_audit(
+            post_v, red_changed = _post_merge_path_audit(
                 repo, pre_sha, resolved_shards, locked_files, extra_protected
             )
             if post_v:
@@ -1214,6 +1344,14 @@ def merge_wave(
                     "status": "BOUNCE",
                     "pre_wave": pre_sha[:12],
                     "violations": post_v,
+                }
+            if not red_changed:
+                return 2, {
+                    "action": "merge-wave",
+                    "wave": "red",
+                    "status": "BOUNCE",
+                    "pre_wave": pre_sha[:12],
+                    "reason": f"red wave produced zero net diff against {pre_sha[:12]} (EMPTY_WAVE)",
                 }
 
             lint_ok, lint_checks, lint_log = _run_cmd_sequence(
@@ -1236,20 +1374,32 @@ def merge_wave(
             full_log = f"{lint_log}\n{test_log}".strip()
             log_path = _write_log(repo, "red-verify", full_log)
             if not test_ok:
+                any_spawn_fail = any(c.get("spawn_failed") for c in test_checks)
+                reason = (
+                    "red wave test command failed to spawn (missing executable — NOT a valid red test)"
+                    if any_spawn_fail
+                    else "red wave test exited 0 (unexpected green) or timed out"
+                )
                 return 2, {
                     "action": "merge-wave",
                     "wave": "red",
                     "status": "BOUNCE",
                     "pre_wave": pre_sha[:12],
-                    "reason": "red wave test exited 0 (unexpected green) or timed out",
+                    "reason": reason,
                     "checks": [*lint_checks, *test_checks],
                     "log_path": str(log_path),
                 }
 
+            # Pin a single-parent anchor commit directly under `pre_sha` so multi-shard waves
+            # are always discoverable and prunable by `_prune_pending_red_refs_for_pre_wave`.
+            pin_ct = run_git(repo, ["commit-tree", tree_oid, "-p", pre_sha, "-m", "kratos-red-pending"])
+            if pin_ct.returncode != 0:
+                raise RuntimeError(f"failed to create pending red anchor commit: {pin_ct.stderr.strip()}")
             pending_ref = _red_pending_ref(tree_oid)
-            pin = run_git(repo, ["update-ref", pending_ref, wip_head])
+            pin = run_git(repo, ["update-ref", pending_ref, pin_ct.stdout.strip()])
             if pin.returncode != 0:
                 raise RuntimeError(f"failed to pin pending red ref `{pending_ref}`: {pin.stderr.strip()}")
+            _prune_pending_red_refs_for_pre_wave(repo, pre_sha, keep_ref=pending_ref)
             log_hash = hashlib.sha256(log_path.read_bytes()).hexdigest()[:16]
             token = f"{tree_oid}:{log_hash}"
             receipt_p = _red_receipt_path(repo, tree_oid)
@@ -1289,7 +1439,9 @@ def merge_wave(
                 ),
             }
         finally:
-            rollback_wave(repo, pre_sha)
+            # Never prune pending refs on a failed retry (preserves an earlier valid in-flight token);
+            # stale pending refs are pruned on successful Run 1 replacement, explicit rollback-wave, or next wave commit.
+            rollback_wave(repo, pre_sha, prune_pending_refs=False)
 
     # SKELETON & GREEN WAVES: single-lane merge on inherit worktree (reuses incremental build cache),
     # wrapped in try/except so any unexpected exception rolls back cleanly without leaving `wip:` on branch.
@@ -1398,12 +1550,22 @@ def merge_wave(
         if soft.returncode != 0:
             rollback_wave(repo, pre_sha)
             raise RuntimeError(f"git reset --soft {pre_sha[:12]} failed: {soft.stderr.strip()}")
+        if run_git(repo, ["diff", "--cached", "--quiet"]).returncode == 0:
+            rollback_wave(repo, pre_sha)
+            return 2, {
+                "action": "merge-wave",
+                "wave": wave,
+                "status": "BOUNCE",
+                "pre_wave": pre_sha[:12],
+                "reason": f"{wave} wave produced zero net diff against {pre_sha[:12]} (EMPTY_WAVE)",
+            }
         fin = run_git(repo, ["commit", "-m", commit_msg])
         if fin.returncode != 0:
             rollback_wave(repo, pre_sha)
             raise RuntimeError(f"final wave commit failed: {fin.stderr.strip()}")
         committed_final = True
         final_sha = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
+        _prune_pending_red_refs_for_pre_wave(repo, pre_sha)
     except BaseException:
         if not committed_final:
             try:

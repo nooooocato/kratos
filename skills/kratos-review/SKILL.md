@@ -13,8 +13,8 @@ description: >-
 - **范围分流**：彻底废弃轨跳过 6 轴代码审查，但仍经 §2 核查是否先回滚并获人类确认放行，随后按 §3 清理移档（跳过 §3.1 现状回写）；`Superseded` 替代轨仅冷审保留在主干的已交付提交。
 - **冷审隔离**：
   - 主线定位 Track（或指定变更范围），预跑 `L4` 雷达（若已配）与 `python -B <plugin_dir>/scripts/drift_radar.py --repo .`（有 `radar_since_sha` 则带上）；`verify_scope.py`（有活跃 Track 时带 `--locks-from-plan <plan.md>`）由冷审亲自执行（禁热会话代跑），门禁阻塞与盲区按 `PROTOCOL.md §5` 判定。
-  - **承接作者热会话时严禁自审**：将全轨 `<track_base>..HEAD`、`spec/plan/product/product-ambitions/tech-stack`、命中 SOP、`L4`/雷达输出、`PROTOCOL.md §5` 及下方 6 轴全文（零作者辩解）委托给冷 `e2a-verifier.md`（按 `agy-models.md` 配不低于写手的 Gemini 旗舰高档；降级口径见 `PROTOCOL.md §4`）。新开冷窗调用可直接执行。
-  - **黑盒试吃与静动拆分（按需）**：涉用户可见交互且 `L0`–`L3` 已绿（非“仅审不改”）时，按需派冷 `playtester.md`（缺工具最多派 1 轮 `toolsmith.md` 落 `.work/tools/`，仍缺或需改代码/依赖则记 `SKIPPED` 入盲区；端口/锁冲突则在门禁后串行），仅收回纯文本摘要与路径。`/swarm` 下按 `swarm-scheduler.md` 可将纯静态只读审与动态 `L0`–`L4`/`playtester` 并行错峰，**汇总严格 Fail-Closed**（任一 `Blocked`/`Fail` 即升级，热会话禁降级或豁免）。
+  - **承接作者热会话时严禁自审**：将全轨 `<track_base>..HEAD`、`spec/plan/product/product-ambitions/tech-stack`、命中 SOP、`L4`/雷达输出、`PROTOCOL.md §5` 及下方 6 轴全文（零作者辩解，脚本路径展开为绝对路径）委托给冷 `e2a-verifier.md`（按 `agy-models.md` 分档；降级口径见 `PROTOCOL.md §4`）。新开冷窗调用可直接执行。
+  - **黑盒试吃与静动拆分（按需）**：涉用户可见交互且 `L0`–`L3` 已绿（非“仅审不改”或无活跃轨只读审查）时，按需派冷 `playtester.md`（活跃 Track 缺工具最多派 1 轮 `toolsmith.md` 落 `.work/tools/`，无活跃轨或仍缺/需改代码依赖则直接记 `SKIPPED` 入盲区；端口/锁冲突则在门禁后串行），仅收回纯文本摘要与路径。`/swarm` 下按 `swarm-scheduler.md` 可将纯静态只读审与动态 `L0`–`L4`/`playtester` 并行错峰，**汇总严格 Fail-Closed**（任一 `Blocked`/`Fail` 即升级，热会话禁降级或豁免）。
 
 沿 6 条轴核验：
 1. **契约与放弃清单**：必保项、数值预算与外部裁判全数实测通过，无偷跑 `product-ambitions` 或越界实现放弃项。
@@ -25,7 +25,7 @@ description: >-
 6. **外部裁判实跑与反作弊**：确认冷裁判实跑命中门禁、`git diff` 无擅改断言或 `PROTOCOL.md §5`、性能未在重校验层下测得；涉交互按 `e2a-verifier.md §3.2` 实测覆盖全部入口。**审查轮只取证入报告，禁边审边改码**。
 
 ## 2. 自治收尾、汇报与修复闭环
-- **审前零分叉自治收尾**（“仅审不改”或 `Blocked` 跳过）：进 HITL #4 前，对冷审/试吃抓出的**本轨零取舍确定性手尾**（实现 Bug、`0`-caller 死桩、漏写断言、试吃 `[真 Bug]`），走 `Review Fixes` 独立提交收净并冷复验（上限 2 轮，未收敛回退交拍板；`[真 Bug]` 补 E2E 断言）；**禁改契约、`product.md` 品味、`spec.md` 边界、多方案分叉、锁测、轨外码或 `[未定义 UB]`/`[体验摩擦]`**。
+- **审前零分叉自治收尾**（**仅限活跃 Track Final Phase**；无活跃 Track 的独立 PR/变更范围审查默认**严格只读**，除非人类明示顺手修；“仅审不改”或 `Blocked` 跳过）：进 HITL #4 前，对冷审/试吃抓出的**本轨零取舍确定性手尾**（实现 Bug、`0`-caller 死桩、漏写断言、试吃 `[真 Bug]`），走 `Review Fixes` 独立提交收净并冷复验（上限 2 轮，未收敛回退交拍板；`[真 Bug]` 补 E2E 断言）；**禁改契约、`product.md` 品味、`spec.md` 边界、多方案分叉、锁测、轨外码或 `[未定义 UB]`/`[体验摩擦]`**。
 - **两层汇报（顶层人话拍板面 + 下沉审计附录）**：存在同会话降级一律置顶 `[DEGRADED: same-session review]` / `[DEGRADED: same-session red tests]`；`HEAD` SHA、退出码、内部字段与详报路径统一下沉附录。
   - **顶层 · 人话拍板面（10 秒看懂并拍板）**：
     1. **大白话结论与变化**：标明 `Pass` / `Fail` / `Blocked`（未豁免缺陷、试吃 `[真 Bug]`、未决分叉或 `[CONTRACT_MUTATION]` 必为 `Fail`；仅未约定 `[未定义 UB]`/`[体验摩擦]` 不阻断 `Pass`，含未拍板项标 `Pass（含 N 项待拍板）`），概括变了什么、删/放弃了什么、收尾顺手修了什么。
@@ -39,13 +39,13 @@ description: >-
   - **下沉 · 审计附录**：全轨门禁与冷验总览、**自治收尾明账**（发现→commit SHA→冷复验）、可复查证据（`HEAD` SHA、命令/退出码、脱敏产物路径）、残留缺陷 `file:line`、轨外 `BACKLOG` 候选、归档代谢项与候选毕业 Skill 名。
 - **硬停顿（HITL #4）**：
   - 判 `Blocked` 时置顶标阻断并**禁给「放行归档」**，仅给：补齐门禁 / 补签 `L3` 放弃清单（`L0`/`L1` 不可豁免）/ 逻辑回滚。
-  - 其余给出处置选项（按拍板补修再验 / 仅审不改 / 逻辑回滚 / 放行归档；`Fail` 须修、回滚或由人类明示豁免非契约/非门禁项；`[CONTRACT_MUTATION]` 须人类逐条亲核）并**立刻停等**——**须人类审阅本最新报告后另轮明确放行（预授权无效），此前禁执行 §3 归档或清 `.work/`**。
+  - 其余给出处置选项（活跃 Track 给：按拍板补修再验 / 仅审不改 / 逻辑回滚 / 放行归档；**无活跃 Track 仅给：按拍板补修再验 / 仅汇报结束，禁列「放行归档」**；`Fail` 须修、回滚或由人类明示豁免非契约/非门禁项；`[CONTRACT_MUTATION]` 须人类逐条亲核）并**立刻停等**——**须人类审阅本最新报告后另轮明确放行（预授权无效），此前禁执行 §3 归档或清 `.work/`**。
 - **「Review Fixes」TDD 纪律、大改分流与冷复验重停**：
-  - **先红后绿修补**：涉业务行为、契约、权限、状态机或可测交互，**须先写失败复现/契约测试实跑见红再改码转绿**，在 commit 正文或 `plan.md` 留红灯命令与 1 行摘要（仅不影响交互可达性、操作语义与契约输出的纯视觉/措辞/注释微调豁免；涉高危契约/安全/持久化改动单提 `[red_lock]`；**模糊反馈不得直接弱化 `spec.md` 或动 `[red_lock]`**，仅人类明确改契约时同步改 `spec.md` 走 `[TEST_DISPUTE]` 触发 `[CONTRACT_MUTATION]`），独立提交不 `--amend`。
+  - **先红后绿修补**：涉业务行为、契约、权限、状态机或可测交互，**须先写失败复现/契约测试实跑见红再改码转绿**，在 commit 正文或 `plan.md`（有 Track 时）留红灯命令与 1 行摘要（仅不影响交互可达性、操作语义与契约输出的纯视觉/措辞/注释微调豁免；涉高危契约/安全/持久化改动单提 `[red_lock]`；**模糊反馈不得直接弱化 `spec.md` 或动 `[red_lock]`**，仅人类明确改契约时同步改 `spec.md` 走 `[TEST_DISPUTE]` 触发 `[CONTRACT_MUTATION]`），独立提交不 `--amend`。
   - **大改防偷渡**：超出原 `spec.md` 边界的大改默认建议先归档再开短 Track；属**原 `spec.md` 欠账**严禁正常完结归档（追加正式 Phase 切回 `kratos-work`，或开接棒轨标 `Superseded` 结转且 `product.md` 禁写未达标能力，或人类签字削范围）。审后修复**累计 `> 2` 轮**或达跨模块重构体量强制回流。
-  - **冷复验重停**：每次修复后复跑门禁并派独立冷 `e2a-verifier` 核验 `<pre_fix_HEAD>..HEAD`（多轮/触核心结构时末轮核对累计 `<first_review_HEAD>..HEAD`，涉关键交互补跑黑盒试吃）、更新 `plan.md`（`## Phase: Review Fixes` 与 `[checkpoint]`）后**刷新报告停在 HITL #4 等放行**；人类豁免项记入 `git notes`。
+  - **冷复验重停**：每次修复后复跑门禁并派独立冷 `e2a-verifier` 核验 `<pre_fix_HEAD>..HEAD`（多轮/触核心结构时末轮核对累计 `<first_review_HEAD>..HEAD`，涉关键交互补跑黑盒试吃）、更新 `plan.md`（有 Track 时补 `## Phase: Review Fixes` 与 `[checkpoint]`）后**刷新报告停在 HITL #4 等放行**；人类豁免项记入 `git notes`。
 
-## 3. 归档提纯与代谢（须经 HITL #4 明确放行，规则见 `PROTOCOL.md §4`）
+## 3. 归档提纯与代谢（仅限活跃 Track，无活跃轨跳过；须经 HITL #4 明确放行，规则见 `PROTOCOL.md §4`）
 1. **回写现实基座**：产品能力或技术栈有实质变化时覆写 `product.md` 现状地图（**品味基线仅限人类编辑**）与 `tech-stack.md`（**无能力与技术栈变化时免覆写**）；涉交互变更或定性 UB 时更新 `journeys.md`。
 2. **内外资产分流（Touch-on-Use，不做全仓盘点）**：
    - 本项目有效：派 `librarian.md`（按 `agy-models.md` 选低幻觉档）合入 `knowledge/`，仅刷新本轨触及的 `[Stale?]` 卡与旧 SOP；专有文档 SOP 入 `kratos/guides/` 挂 `AGENTS.md`（工具闭环入 `.agents/skills/`）；长期脚本从 `.work/tools/` 转正入 `scripts/`，清空 `.work/`。

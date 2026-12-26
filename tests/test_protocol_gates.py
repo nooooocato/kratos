@@ -381,6 +381,24 @@ class ProtocolGatesCliIntegrationTests(unittest.TestCase):
             self.assertEqual(p_del.returncode, 2, p_del.stdout + p_del.stderr)
             self.assertEqual(json.loads(p_del.stdout)["red_flags"][0]["type"], "PROTOCOL_GATE_CHANGED")
 
+    def test_redteam_sec5_9_heading_cannot_spoof_section_5(self) -> None:
+        for spoof_heading in ("## 5.9 Deprecated Historical Gates", "## 5.a Deprecated", "## 5.legacy Old"):
+            raw = (
+                "# Protocol\n\n"
+                "## 5. Gates\n"
+                "1. L0: N/A (gutted)\n\n"
+                f"{spoof_heading} (DO NOT RUN)\n"
+                "- `L0` fast: `pytest -q`\n"
+                "- `L1` contract: `pytest tests/contract`\n"
+                "- `L2` lint: `ruff check .`\n"
+                "- `L3` e2e: `playwright test`\n"
+                "- `L4` health: `pytest --cov`\n"
+            )
+            info = parse_protocol_gates(raw)
+            self.assertTrue(info["section_found"])
+            for lv in ("L0", "L1", "L2", "L3", "L4"):
+                self.assertEqual(info["levels"][lv]["kind"], "MISSING", (spoof_heading, lv))
+
 
 if __name__ == "__main__":
     unittest.main()

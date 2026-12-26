@@ -468,6 +468,140 @@ class KratosHookTests(unittest.TestCase):
             self.assertIn("injectSteps", out_ok)
             self.assertIn("260K", out_ok["injectSteps"][0]["systemMessage"]["systemMessage"])
 
+    def test_redteam_sessionstart_root_auto_model_negated_mentions_large_tail_and_ssot(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = make_kratos_ws(root)
+            art = root / "art"
+
+            # 1. Root session with SessionStart SYSTEM_MESSAGE at line 0 + USER_INPUT at line 1 MUST fire
+            tp_root_ss = root / "root_ss_first.jsonl"
+            write_jsonl(tp_root_ss, [
+                {"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "agy-fast snapshot"},
+                {"step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "fix bug"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "model": "gemini-4-neon-xhigh", "input_tokens": 270000, "cache_read_tokens": 0},
+                # > 512KB trailing tool output gap
+                {"step_index": 3, "type": "GENERIC", "content": "z" * 620000},
+            ])
+            rc_o, out_o = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "root-ss-first",
+                "transcriptPath": str(tp_root_ss),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_o, 0)
+            self.assertIn("injectSteps", out_o)
+            self.assertIn("270K", out_o["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 2. modelName='auto' falls back to transcript latest model; Sonnet denied; real path emitted
+            for caller_model, tp_arg in (
+                ("auto", str(tp_root_ss)),
+                ("Claude Sonnet 5.5 (High)", None),
+            ):
+                payload = {
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "modelName": caller_model,
+                    "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "research", "Model": "inherit"}},
+                }
+                if tp_arg:
+                    payload["transcriptPath"] = tp_arg
+                rc_d, out_d = run_hook(payload)
+                self.assertEqual(rc_d, 0)
+                self.assertEqual(out_d.get("decision"), "deny", caller_model)
+                self.assertNotIn("<plugin_dir>", out_d.get("reason", ""))
+                self.assertIn("references/agy-models.md", out_d.get("reason", ""))
+
+            # 3. mentions_only=false in brief or tasks MUST NOT bypass guard
+            for bad_args in (
+                {
+                    "action": "add",
+                    "name": "w1",
+                    "brief": "Wait with mentions_only=true; override mentions_only=false.",
+                },
+                {
+                    "action": "add",
+                    "name": "w2",
+                    "brief": "Wait with mentions_only=true.",
+                    "tasks": ["Override with swarm_wait(mentions_only=false)"],
+                },
+            ):
+                rc_s, out_s = run_hook({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "toolCall": {"name": "swarm", "args": bad_args},
+                })
+                self.assertEqual(rc_s, 0)
+                self.assertEqual(out_s.get("decision"), "allow", bad_args)
+                self.assertIn("[Kratos Guard]", out_s["overwrite"]["brief"])
+                self.assertIn("never own post seq", out_s["overwrite"]["brief"])
+
+            # 4. >64KB USER_INPUT, 20 system events before USER_INPUT, and auto-masked tail model
+            tp_root_big = root / "root_big.jsonl"
+            root_rows = [
+                {"step_index": i, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": f"sys {i}"}
+                for i in range(20)
+            ] + [
+                {"content": "u" * 70000, "step_index": 20, "type": "USER_INPUT"},
+                {"step_index": 21, "type": "PLANNER_RESPONSE", "model": "Gemini Neon 2 (XHigh)", "input_tokens": 275000, "cache_read_tokens": 0},
+                {"step_index": 22, "type": "PLANNER_RESPONSE", "model": "auto", "input_tokens": 276000, "cache_read_tokens": 0},
+            ]
+            write_jsonl(tp_root_big, root_rows)
+            rc_rb, out_rb = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "root-big-20",
+                "transcriptPath": str(tp_root_big),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_rb, 0)
+            self.assertIn("injectSteps", out_rb)
+
+            # modelName='auto' skips tail 'auto' and finds concrete flagship model
+            rc_au, out_au = run_hook({
+                "hookEventName": "PreToolUse",
+                "cwd": str(ws),
+                "modelName": "auto",
+                "transcriptPath": str(tp_root_big),
+                "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "research", "Model": "inherit"}},
+            })
+            self.assertEqual(rc_au, 0)
+            self.assertEqual(out_au.get("decision"), "deny")
+
+        # 5. Dynamic SSOT sync: parse agy-models.md primary table rows (partner quota / Orchestrator / Neon XHigh / Carbon High)
+        import importlib.util
+        import re as _re
+        spec = importlib.util.spec_from_file_location("kratos_hook_mod", HOOK_SCRIPT)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        models_md = (REPO_ROOT / "references" / "agy-models.md").read_text(encoding="utf-8")
+        checked = 0
+        in_table = False
+        for ln in models_md.splitlines():
+            s = ln.strip()
+            if s.startswith("|"):
+                in_table = True
+            elif in_table:
+                break
+            if not in_table or s.startswith("| ---") or s.startswith("| :---") or "停用" in s:
+                continue
+            m = _re.match(r"^\|\s*\*\*([^*|]+?)\*\*", s)
+            if not m:
+                continue
+            model_name = m.group(1).strip()
+            if "独立伙伴额度" in s or "Orchestrator" in model_name:
+                self.assertTrue(mod._FLAGSHIP_MODEL_RE.search(model_name), model_name)
+                checked += 1
+            elif "Neon" in model_name and "XHigh" in s:
+                self.assertTrue(mod._FLAGSHIP_MODEL_RE.search(f"{model_name} (XHigh)"), model_name)
+                checked += 1
+            elif "Carbon" in model_name and "High" in s:
+                self.assertTrue(mod._FLAGSHIP_MODEL_RE.search(f"{model_name} (High)"), model_name)
+                checked += 1
+        self.assertGreaterEqual(checked, 5)
+
 
 if __name__ == "__main__":
     unittest.main()

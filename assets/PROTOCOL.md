@@ -8,11 +8,11 @@
 - **L2（日常不读）**：`archive/`（含 `archive/index.md`）与 `decisions/archive/`，仅排查旧否决回摆或考古时翻阅。
 
 ## 2. 三档任务分流 + 待办蓄水池
-1. **Tiny Bypass**：1–2 文件局部小修，直改、跑测试、提交，免开 Track。
-2. **Spike**：目标模糊、诉求打架或上限未知 → 在 `.work/spikes/<slug>/` 或独立分支锁定「1 问题 + 最小裁判」，**严禁建正式 Track 或写 `ACTIVE.md`**；实验代码丢弃，证伪路线落档 `decisions/archive/REJECTED-<slug>.md`。
-3. **Track（统一正轨）**：明确大任务或重构 → 落盘 `tracks/<slug>_YYYYMMDD/{spec,plan}.md`（含放弃清单）并登记 `tracks.md`。
+1. **Tiny Bypass**：1–2 文件局部小修或零契约机械同步（如跨文件内部重命名，不改对外 API/序列化键/运行时语义），直改、跑测试、提交，免开 Track。
+2. **Spike**：目标模糊、物理上限或实测未知 → 在 `.work/spikes/<slug>/` 或独立分支锁定「1 问题 + 最小裁判」，**严禁建正式 Track 或写 `ACTIVE.md`**；实验代码丢弃，证伪路线落档 `decisions/archive/REJECTED-<slug>.md`。
+3. **Track（统一正轨）**：明确大任务、重构或需签放弃清单的逻辑诉求互斥 → 落盘 `tracks/<slug>_YYYYMMDD/{spec,plan}.md`（含放弃清单）并登记 `tracks.md`。
    - **按需只读摸底（`recon`）**：边界清晰且已熟悉模块直接落盘；涉及陌生耦合、跨 `>=3` 模块、零命中知识卡或高品味敏感域，先只读摸底（`.work/recon.md`）再落盘与签放弃清单（重型规划后推荐清屏开新窗开工）。
-- **待办蓄水池（`BACKLOG.md`，L1 按需）**：暂不开轨且不立即动手的近期缺陷、债或审查遗留，按 §4 以 1 行记入 `BACKLOG.md`，不与 `tracks.md` 重叠，不塞远期 `[Horizon]`。
+- **待办蓄水池（`BACKLOG.md`，L1 按需）**：暂不开轨且不立即动手的近期缺陷、债或审查遗留，按 §4 以 1 行 1 项表格行记入 `BACKLOG.md`，不与 `tracks.md` 重叠，不塞远期 `[Horizon]`。
 
 ## 3. 防翻烙饼急刹（命中即停机找人类校准）
 - **短命决策 / 账本重刷**：48h 内 `>= 2` 次原生 `git revert` / 作废轨 / 推翻决策，或 `ACTIVE.md` / 同份 `spec.md` 48h 内重写 `>= 3` 次。
@@ -52,7 +52,7 @@
 - **移档**：完结/废弃/替代轨移出 `tracks.md`、移入 `archive/<id>/` 并在 `archive/index.md` 补 1 行（归档前补齐 `plan.md` 终局摘要与 `[DEGRADED]` 锚点；彻底废弃跳过现状覆写仅补 `REJECTED-`；部分交付接棒标 `Superseded` 保 `[Live]` 结转欠账、不标 `REJECTED-`）。
 - **现状与资产沉淀**：产品能力或技术栈有变化时覆写 `product.md` 现状快照（**品味基线仅限人类编辑**）与 `tech-stack.md`（无变化免覆写）；涉交互变更或定性 UB 时更新 `journeys.md`（若有）；沉淀结论/SOP/脚本至 `knowledge/`（支持 `anchors:`，仅 Touch-on-Use 刷新）、`guides/` 与 `scripts/`（跨项目通用资产提示毕业导出 Skill），清空 `.work/`。
 - **`ACTIVE.md`（默认 `<= 15`，Code Eats Prose）**：已入 CI 100% 机械拦截且报错自解释的规则移出归档为 `GRADUATED-<slug>.md`，不再抄回 `AGENTS.md`/`tech-stack.md`；自然过期直接删；仅实证死胡同存 `REJECTED-<slug>.md`；超上限先压缩或拆 L1 知识卡，确需扩容经人类拍板直调额度。
-- **`BACKLOG.md`（L1 按需，1 行 1 项，顶部标上限 `cap: 30`）**：升轨在建轨提交移出，Tiny Bypass 修完/过期直接删行留 Git 史（不计 `1–2 文件` 上限、禁留墓碑行），远期降级入 `product-ambitions.md`（`[Horizon]`）；由 `drift_radar.py` 机械计行（裸机目测），**`>= 80%` 或满额提醒人类清理、代谢或调高上限**（满额新增前先腾位或扩容）；禁并行写手直改或混入业务 Milestone 提交。
+- **`BACKLOG.md`（L1 按需，1 行 1 项 Markdown 表格行，顶部标上限 `cap: 30`）**：升轨在建轨提交移出，Tiny Bypass 修完/过期直接删行留 Git 史（不计 `1–2 文件` 上限、禁留墓碑行），远期降级入 `product-ambitions.md`（`[Horizon]`）；由 `drift_radar.py` 机械计行（裸机目测），**`>= 80%` 或满额提醒人类清理、代谢或调高上限**（满额新增前先腾位或扩容）；禁并行写手直改或混入业务 Milestone 提交。
 
 ## 5. 本项目外部裁判命令（`L0`–`L4`）
 <!-- 由 kratos-setup 填入真实命令；暂缺标 `[TBD: bootstrap]`，确属永远不适用标 `N/A (<reason>)`（L1.5 可选可删，其余勿删行） -->

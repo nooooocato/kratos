@@ -470,6 +470,119 @@ class DriftRadarBacklogTests(unittest.TestCase):
             self.assertIsNone(b5["header_count"])
             self.assertFalse(b5["count_drift"])
 
+    def test_redteam_rs_injection_list_backlog_out_of_repo_anchor_and_newest_rejections(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            commit_file(repo, "src/app.py", "x = 1\n", "init")
+
+            # 1. List-style BACKLOG.md emits UNPARSED_LIST_ITEMS warning instead of silent 0/5 OK
+            commit_file(
+                repo,
+                "kratos/BACKLOG.md",
+                "# Actionable Backlog (`cap: 5`)\n\n- [ ] item 1\n- [ ] item 2\n- [ ] item 3\n",
+                "list backlog",
+            )
+            p_bl = run_radar(repo)
+            self.assertEqual(p_bl.returncode, 0, p_bl.stderr)
+            self.assertIn("UNPARSED_LIST_ITEMS: 3", p_bl.stdout)
+
+            # 2. Out-of-repo host anchor must NOT probe host filesystem
+            commit_file(
+                repo,
+                "kratos/knowledge/escape.md",
+                "anchors: [C:/Windows/System32/no_such_secret_xyz.txt, ../outside.txt]\n# Escape\n",
+                "escape anchor",
+            )
+            p_anc = run_radar(repo, "--json")
+            self.assertEqual(p_anc.returncode, 0, p_anc.stderr)
+            self.assertEqual(json.loads(p_anc.stdout)["stale_knowledge"], [])
+
+            # 3. REJECTED-* skips frontmatter and orders newest commit first (breaking lexicographic Top-10)
+            old_env = _clean_env()
+            old_env["GIT_AUTHOR_DATE"] = "1700000000 +0000"
+            old_env["GIT_COMMITTER_DATE"] = "1700000000 +0000"
+            (repo / "kratos/decisions/archive").mkdir(parents=True, exist_ok=True)
+            (repo / "kratos/decisions/archive/REJECTED-aaa-old.md").write_text(
+                "---\nstatus: rejected\n---\n# Old A\nOld premise.\n", encoding="utf-8"
+            )
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, env=old_env, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "old rej"], check=True, env=old_env, capture_output=True)
+
+            new_env = _clean_env()
+            new_env["GIT_AUTHOR_DATE"] = "1760000000 +0000"
+            new_env["GIT_COMMITTER_DATE"] = "1760000000 +0000"
+            (repo / "kratos/decisions/archive/REJECTED-zzz-new.md").write_text(
+                "---\nstatus: rejected\n---\n# New Z\nReal premise after frontmatter.\n", encoding="utf-8"
+            )
+            subprocess.run(["git", "-C", str(repo), "add", "-A"], check=True, env=new_env, capture_output=True)
+            subprocess.run(["git", "-C", str(repo), "commit", "-m", "new rej"], check=True, env=new_env, capture_output=True)
+
+            p_rej = run_radar(repo, "--json")
+            rejs = json.loads(p_rej.stdout)["rejected_decisions"]
+            self.assertEqual(rejs[0]["file"], "kratos/decisions/archive/REJECTED-zzz-new.md")
+            self.assertEqual(rejs[0]["premise"], "Real premise after frontmatter.")
+
+            # 4. Control char `\x1e` in commit subject/email must NOT spoof or mute LEDGER_THRASH
+            for i in range(3):
+                commit_file(
+                    repo,
+                    f"docs/note_{i}.txt",
+                    f"v{i}\n",
+                    f"docs {i}\x1e1\t0\tkratos/decisions/ACTIVE.md",
+                )
+            p_spoof = run_radar(repo, "--json")
+            self.assertEqual(p_spoof.returncode, 0, p_spoof.stdout + p_spoof.stderr)
+            self.assertEqual(json.loads(p_spoof.stdout)["outliers"], [])
+
+            for i in range(4):
+                commit_file(repo, "kratos/decisions/ACTIVE.md", f"# Active v{i}\n", f"update\x1ev{i}")
+            p_thrash = run_radar(repo, "--json")
+            self.assertEqual(p_thrash.returncode, 2, p_thrash.stdout + p_thrash.stderr)
+            otypes = {o["type"] for o in json.loads(p_thrash.stdout)["outliers"]}
+            self.assertIn("LEDGER_THRASH", otypes)
+
+            # 5. `./C:/...` & `/Windows/...` anchors blocked; pre-table rules no false positive;
+            #    mixed table+list and numbered list caught; YAML `# comment` frontmatter skipped
+            commit_file(
+                repo,
+                "kratos/knowledge/escape2.md",
+                "anchors: [./C:/Windows/System32, /Windows/System32/cmd.exe]\n# Escape2\n",
+                "escape anchor 2",
+            )
+            p_anc2 = run_radar(repo, "--json")
+            self.assertEqual(json.loads(p_anc2.stdout)["stale_knowledge"], [])
+
+            commit_file(
+                repo,
+                "kratos/BACKLOG.md",
+                "# Actionable Backlog (`cap: 5`)\nRules:\n- keep 1 line\n\n| P | Item | Ref |\n| :--- | :--- | :--- |\n\n## Archive\n- old item\n",
+                "pre-table rules + archive list",
+            )
+            p_ok_bl = run_radar(repo, "--json")
+            self.assertEqual(json.loads(p_ok_bl.stdout)["backlog"]["unparsed_list_items"], 0)
+
+            commit_file(
+                repo,
+                "kratos/BACKLOG.md",
+                "# Actionable Backlog (`cap: 5`)\n\n| P | Item | Ref |\n| :--- | :--- | :--- |\n| P1 | real | a:1 |\n\n- [ ] hidden 1\n1. hidden 2\n",
+                "mixed table and list backlog",
+            )
+            p_mix_bl = run_radar(repo)
+            self.assertIn("UNPARSED_LIST_ITEMS: 2", p_mix_bl.stdout)
+
+            (repo / "kratos/decisions/archive/REJECTED-fm.md").write_text(
+                "---\n# yaml comment\nstatus: rejected\n---\n# Clean Title\nClean premise.\n",
+                encoding="utf-8",
+            )
+            p_rej2 = run_radar(repo, "--json")
+            fm_entry = next(
+                e for e in json.loads(p_rej2.stdout)["rejected_decisions"]
+                if e["file"].endswith("REJECTED-fm.md")
+            )
+            self.assertEqual(fm_entry["title"], "Clean Title")
+            self.assertEqual(fm_entry["premise"], "Clean premise.")
+
 
 if __name__ == "__main__":
     unittest.main()
