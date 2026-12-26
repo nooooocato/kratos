@@ -1,0 +1,26 @@
+[project]
+name = "kratos-plugin-dev"
+version = "0.1.0"
+description = "Dev-only lint configuration for the pure-stdlib Kratos plugin (zero runtime dependencies)."
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "ruff>=0.11",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+exclude = [".venv", ".work", "__pycache__"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "B", "UP"]
+ignore = [
+    "E501",  # long CLI help/error strings & Chinese test assertions
+    "UP017", # keep explicit timezone.utc for readability across Python versions
+]

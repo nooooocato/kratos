@@ -17,8 +17,6 @@ if str(TESTS_DIR) not in sys.path:
 
 from plugin_wiring import (  # noqa: E402
     ALLOWED_SKILL_CYCLES,
-    CROSS_FILE_TAGS,
-    LOCAL_TAGS,
     AuditReport,
     analyze_plugin,
     format_wiring_graph,
@@ -124,6 +122,27 @@ class KratosPluginHygieneTests(unittest.TestCase):
         graph = format_wiring_graph(report)
         self.assertIn("kratos-review", graph)
         self.assertIn("[CONTRACT_MUTATION]", graph)
+
+    def test_production_python_files_within_line_budget(self) -> None:
+        max_lines = 800
+        offenders: list[str] = []
+        for dir_name in ("scripts", "hooks"):
+            base = REPO_ROOT / dir_name
+            if not base.is_dir():
+                continue
+            for py_file in sorted(base.rglob("*.py")):
+                if "__pycache__" in py_file.parts:
+                    continue
+                line_count = len(py_file.read_text(encoding="utf-8").splitlines())
+                if line_count > max_lines:
+                    rel = py_file.relative_to(REPO_ROOT).as_posix()
+                    offenders.append(f"{rel}: {line_count}L > {max_lines}L")
+        self.assertEqual(
+            offenders,
+            [],
+            "Production Python files exceed 800-line ceiling (split cleanly into scripts/_kratos/):\n  "
+            + "\n  ".join(offenders),
+        )
 
 
 class PluginWiringAnalyzerTddTests(unittest.TestCase):

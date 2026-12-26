@@ -173,7 +173,7 @@ def _hash_worktree_files(
                 f"{len(stdin_rels)} file(s). "
                 "Next: inspect worktree paths for unreadable files or concurrent modifications."
             )
-        oids_by_rel.update(zip(stdin_rels, oids))
+        oids_by_rel.update(zip(stdin_rels, oids, strict=True))
 
     for rel in argv_rels:
         proc = run_git(repo, ["hash-object", "--", rel])

@@ -389,7 +389,7 @@ def _state_file_path(payload: dict, cid: str) -> str:
 
 def _load_fired(state_path: str) -> set[int]:
     try:
-        with open(state_path, "r", encoding="utf-8") as f:
+        with open(state_path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
         return set()

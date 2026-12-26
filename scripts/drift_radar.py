@@ -30,8 +30,11 @@ import subprocess
 import sys
 import uuid
 
-from protocol_gates import (
-    PROTOCOL_REL,
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+from protocol_gates import (  # noqa: E402
     format_protocol_gates_line,
     parse_protocol_gates,
     read_protocol_worktree,
@@ -67,16 +70,10 @@ class KratosArgParser(argparse.ArgumentParser):
         raise SystemExit(1)
 
 
-_GIT_ENV_STRIP = frozenset(
-    {
-        "GIT_DIR",
-        "GIT_WORK_TREE",
-        "GIT_INDEX_FILE",
-        "GIT_COMMON_DIR",
-        "GIT_OBJECT_DIRECTORY",
-        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    }
-)
+_GIT_ENV_STRIP = frozenset({
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+    "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+})
 
 
 def run_git(repo: Path, args: list[str]) -> subprocess.CompletedProcess[str]:
@@ -764,23 +761,9 @@ def main() -> int:
     )
     ap.add_argument("--repo", default=".", help="Path to git repository (default: .)")
     ap.add_argument("--days", type=int, default=14, help="Lookback window in days (default: 14)")
-    ap.add_argument(
-        "--since-sha",
-        default="",
-        help="Optional commit SHA after which to scan (mutes resolved storms; knowledge & rejections still shown)",
-    )
-    ap.add_argument(
-        "--watch",
-        action="append",
-        default=[],
-        help="Extra glob(s) to watch for 48h thrashing (default watches kratos ACTIVE.md & spec.md)",
-    )
-    ap.add_argument(
-        "--ignore-glob",
-        action="append",
-        default=[],
-        help="Extra glob(s) to ignore in hotspot stats (binaries & common lockfiles auto-ignored)",
-    )
+    ap.add_argument("--since-sha", default="", help="Optional commit SHA after which to scan (mutes resolved storms; knowledge & rejections still shown)")
+    ap.add_argument("--watch", action="append", default=[], help="Extra glob(s) to watch for 48h thrashing (default watches kratos ACTIVE.md & spec.md)")
+    ap.add_argument("--ignore-glob", action="append", default=[], help="Extra glob(s) to ignore in hotspot stats (binaries & common lockfiles auto-ignored)")
     ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
     ap.add_argument("--no-fail", action="store_true", help="Always exit 0 even when STAT_OUTLIER fires")
     args = ap.parse_args()

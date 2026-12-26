@@ -16,7 +16,6 @@ from git_fixture import (
     commit_files,
     init_repo,
     run_cli,
-    run_git,
 )
 
 if str(SCRIPTS_DIR) not in sys.path:
