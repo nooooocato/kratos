@@ -550,6 +550,45 @@ class PluginWiringAnalyzerTddTests(unittest.TestCase):
         report = self._run(files)
         self.assertIn("EMPTY_MODEL_TABLE", finding_codes(report))
 
+    def test_redteam_subpackage_ast_reachability_illegal_relative_and_prose_bypass(self) -> None:
+        # 1. Valid subpackage imports (`from _kratos.proc import run` -> `from .common import X` -> `import helper`)
+        files = minimal_valid_plugin()
+        files["scripts/tool.py"] = "import json\nfrom _kratos.proc import run\nprint(run())\n"
+        files["scripts/_kratos/__init__.py"] = '"""private internals"""\n'
+        files["scripts/_kratos/common.py"] = "VALUE = 42\n"
+        files["scripts/_kratos/proc.py"] = (
+            "from .common import VALUE\n"
+            "from helper import VALUE as HVAL\n"
+            "def run(): return VALUE + HVAL\n"
+        )
+        # Dead siblings (including stdlib-name collision `json.py`) + prose-mentioned private file must be ORPHAN_SCRIPT
+        files["scripts/_kratos/dead.py"] = "DEAD = 1\n"
+        files["scripts/_kratos/json.py"] = "SHADOW = 1\n"
+        files["skills/kratos-alpha/SKILL.md"] += "\nInternal note mentioning `_kratos/dead.py`.\n"
+        report = self._run(files)
+        orphans = {f.path for f in report.findings if f.code == "ORPHAN_SCRIPT"}
+        self.assertEqual(orphans, {"scripts/_kratos/dead.py", "scripts/_kratos/json.py"}, report.findings)
+        self.assertNotIn("INVALID_RELATIVE_IMPORT", finding_codes(report))
+
+        # 2. `from _kratos import helper` must NOT falsely resurrect top-level `scripts/helper.py`
+        files_iso = minimal_valid_plugin()
+        files_iso["scripts/tool.py"] = "from _kratos import helper\nprint(helper.V)\n"
+        files_iso["scripts/_kratos/__init__.py"] = ""
+        files_iso["scripts/_kratos/helper.py"] = "V = 1\n"
+        report_iso = self._run(files_iso)
+        orphans_iso = {f.path for f in report_iso.findings if f.code == "ORPHAN_SCRIPT"}
+        self.assertEqual(orphans_iso, {"scripts/helper.py"}, report_iso.findings)
+
+        # 3. Runtime-illegal `from ..helper import VALUE` inside `scripts/_kratos/proc.py` MUST fail loudly!
+        files_bad_rel = minimal_valid_plugin()
+        files_bad_rel["scripts/tool.py"] = "from _kratos.proc import run\nprint(run())\n"
+        files_bad_rel["scripts/_kratos/__init__.py"] = ""
+        files_bad_rel["scripts/_kratos/proc.py"] = "from ..helper import VALUE\ndef run(): return VALUE\n"
+        report_bad = self._run(files_bad_rel)
+        codes_bad = finding_codes(report_bad)
+        self.assertIn("INVALID_RELATIVE_IMPORT", codes_bad, report_bad.findings)
+        self.assertIn("ORPHAN_SCRIPT", codes_bad, report_bad.findings)
+
 
 if __name__ == "__main__":
     if "--graph" in sys.argv:
