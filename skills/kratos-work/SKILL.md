@@ -18,7 +18,7 @@ description: >-
 - **并行与分档纪律**：
   - 同 Phase 文件边界正交时，在已开 `/swarm` 或经人类同意并过目 `分片/裁判 → 模型×档位` 配表（含「独立红锁 / 低风险直出」分流，HITL #2 已拍板免复问，**事后重拆或降级高危分片须人类确认**；分档查 `agy-models.md`）后，可走 `/swarm`（**须先加载 `swarm-scheduler.md`**，单轨 `integrator.md` 合流）或仓外 `git worktree` 并行；有耦合或仅 1–2 小项坚决串行。
   - **一文件一写手、禁并行写手碰治理文件**（`kratos/` 账本与仓根 `AGENTS.md`）；合入前禁 `kill`，退场无论成败清理隔离环境与临时分支。
-- **干净上下文透传**：子代理/`/swarm` 写手不继承本 Skill 或 `rules/`，brief 须将 `<plugin_dir>` 展开为绝对路径并令先读 `AGENTS.md` 与 `kratos/PROTOCOL.md §4`，列明 spec 锚点、文件白名单、验证与提交归属（`/swarm` 遵 `swarm-scheduler.md §4`）。
+- **干净上下文透传**：子代理/`/swarm` 写手不继承本 Skill 或 `rules/`，brief 须将 `<plugin_dir>` 展开为绝对路径并列明 spec 锚点、文件白名单、锁测只读、验证与提交归属（`/swarm` `share` 写手只需先读仓根 `AGENTS.md` 并遵 `swarm-scheduler.md §4`，无需冷读整份 `PROTOCOL.md`；非 `/swarm` 独立写手读 `AGENTS.md` 与 `kratos/PROTOCOL.md §4`）。
 
 逐项推进待完成 Milestone（标 `[~]`）：
 1. **TDD 与断言锁**：按 `PROTOCOL.md §4` 跑红绿 TDD 并锁定既有断言；前置裁判命令或交互驱动落地可跑后立刻回写 `PROTOCOL.md §5`。
@@ -33,7 +33,7 @@ description: >-
 ## 3. Phase 完结：冷验交接与终局转 Review
 1. **中间 Phase**：
    - 派独立冷 `e2a-verifier.md` 验真（按 `agy-models.md` 分档，**严禁低于最高写手档位**；`integrator` 不可替代本冷验；传绝对脚本路径与 `plan.md` 由其跑 `verify_scope.py --locks-from-plan <plan.md>`；降级口径见 `PROTOCOL.md §4`）。
-   - `/swarm` 动态验证占槽期间可按 `swarm-scheduler.md §3` 重叠纯静态审、下阶段只读 `recon` 或外边界黑盒测试起草，**禁抢跑下阶段生产码**；遇 `Fail` 最多修 2 轮，仍不过或判 `Blocked` 带证据上报人类（若需大幅返工则追加子 Phase 或封轨另起）。
+   - `/swarm` 重 Phase 优先按 `swarm-scheduler.md §3` **静动并行冷验**（静态冷审席 `LLM-IO` + 动态验真席 `CPU-Build`/`GPU-Env`，Join 后 Fail-Closed 聚合），可顺手重叠下阶段只读 `recon` 或外边界黑盒测试起草，**禁抢跑下阶段生产码**；遇 `Fail` 最多修 2 轮，仍不过或判 `Blocked` 带证据上报人类（若需大幅返工则追加子 Phase 或封轨另起）。
    - 通过后取**最后一次已验代码 commit** 的 7 位 SHA，在 `plan.md` 补交接快照、持久证据锚点与 `[checkpoint: <sha>]` 并单独提交 `plan.md`（**严禁 `--amend` 已验代码 commit**）。默认推进下一 Phase，上下文偏重时提示清屏开新窗。
 2. **Final Phase**：
    - 默认直接切入 `kratos-review` 完成全轨冷 6 轴审查并停等人类签字（**严禁自动归档**）。

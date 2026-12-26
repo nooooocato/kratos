@@ -22,6 +22,7 @@ def run_hook(
     *,
     raw_stdin: bytes | str | None = None,
     disable_utf8_mode: bool = False,
+    extra_env: dict[str, str | None] | None = None,
 ) -> tuple[int, dict]:
     if raw_stdin is not None:
         stdin_bytes = raw_stdin.encode("utf-8") if isinstance(raw_stdin, str) else raw_stdin
@@ -33,6 +34,12 @@ def run_hook(
     if disable_utf8_mode:
         cmd.extend(["-X", "utf8=0"])
         env["PYTHONUTF8"] = "0"
+    if extra_env:
+        for k, v in extra_env.items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = v
     cmd.append(str(HOOK_SCRIPT))
 
     proc = subprocess.run(
@@ -192,7 +199,7 @@ class KratosHookTests(unittest.TestCase):
                 self.assertEqual(out_m.get("decision"), "allow", args)
                 self.assertIn("mentions_only=true", out_m["overwrite"]["brief"], args)
 
-            # Compliant mentions_only=true / non-add / true monitor|narrator(-N) -> untouched ({})
+            # Compliant mentions_only=true (with fast-cli hint disabled) / non-add / true monitor|narrator(-N) -> untouched ({})
             for extra in (
                 {"action": "add", "name": "coder-3", "brief": "Wait with swarm_wait(mentions_only=true)."},
                 {"action": "add", "name": "coder-4", "brief": "Pass mentions_only: true."},
@@ -202,13 +209,231 @@ class KratosHookTests(unittest.TestCase):
                 {"action": "add", "name": "monitor-1", "brief": "Run timer loop."},
                 {"action": "add", "name": "narrator-2", "brief": "Update overview."},
             ):
-                rc3, out3 = run_hook({
-                    "hookEventName": "PreToolUse",
-                    "cwd": str(ws),
-                    "toolCall": {"name": "swarm", "args": extra},
-                })
+                rc3, out3 = run_hook(
+                    {
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(ws),
+                        "toolCall": {"name": "swarm", "args": extra},
+                    },
+                    extra_env={"KRATOS_DISABLE_FAST_HINT": "1"},
+                )
                 self.assertEqual(rc3, 0)
                 self.assertEqual(out3, {}, extra)
+
+    def test_swarm_add_fast_cli_detection_dedup_exempt_and_350k_goal_guard(self) -> None:
+        import importlib.util
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("kratos_hook_fast_mod", HOOK_SCRIPT)
+        assert spec and spec.loader
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = make_kratos_ws(root)
+
+            # 1. When agy-fast-mcp is on PATH, brief gets Fast-CLI line alongside or independent of mentions_only
+            with mock.patch.dict(os.environ, {"KRATOS_DISABLE_FAST_HINT": ""}, clear=False), mock.patch.object(
+                mod.shutil, "which", side_effect=lambda exe: "/usr/bin/agy-fast-mcp" if exe == "agy-fast-mcp" else None
+            ):
+                out_both = mod.dispatch({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "toolCall": {"name": "swarm", "args": {"action": "add", "name": "coder-a", "brief": "Do X."}},
+                })
+                self.assertEqual(out_both["decision"], "allow")
+                self.assertIn("[Kratos Guard]", out_both["overwrite"]["brief"])
+                self.assertIn("[Kratos Fast-CLI]", out_both["overwrite"]["brief"])
+                self.assertIn("agy-fast-mcp --cli", out_both["overwrite"]["brief"])
+
+                out_fast_only = mod.dispatch({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "toolCall": {
+                        "name": "swarm",
+                        "args": {"action": "add", "name": "coder-b", "brief": "Use swarm_wait(mentions_only=true)."},
+                    },
+                })
+                self.assertEqual(out_fast_only["decision"], "allow")
+                self.assertNotIn("[Kratos Guard]", out_fast_only["overwrite"]["brief"])
+                self.assertIn("[Kratos Fast-CLI]", out_fast_only["overwrite"]["brief"])
+
+                # Already mentions agy-fast --cli + mentions_only=true -> untouched ({})
+                out_dup = mod.dispatch({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "toolCall": {
+                        "name": "swarm",
+                        "args": {
+                            "action": "add",
+                            "name": "coder-c",
+                            "brief": "Use swarm_wait(mentions_only=true) and agy-fast-mcp --cli.",
+                        },
+                    },
+                })
+                self.assertEqual(out_dup, {})
+
+                # H4-3: tasks mentioning agy-fast or brief mentioning agy-fast without --cli MUST NOT suppress Fast-CLI
+                for args_h43 in (
+                    {
+                        "action": "add",
+                        "name": "coder",
+                        "brief": "Fix bugs. Wait via swarm_wait(mentions_only=true).",
+                        "tasks": ["Update agy-fast docs", "Fix auth.py"],
+                    },
+                    {
+                        "action": "add",
+                        "name": "coder-d",
+                        "brief": "Fix agy-fast bug. Wait via swarm_wait(mentions_only=true).",
+                    },
+                ):
+                    out_h43 = mod.dispatch({
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(ws),
+                        "toolCall": {"name": "swarm", "args": args_h43},
+                    })
+                    self.assertEqual(out_h43.get("decision"), "allow", args_h43)
+                    self.assertIn("[Kratos Fast-CLI]", out_h43["overwrite"]["brief"], args_h43)
+
+                # H4-2 & Round-2: JSON/quoted false, mentions_only=0, and multi-form negations MUST inject [Kratos Guard]
+                for args_h42 in (
+                    {
+                        "action": "add",
+                        "name": "coder-e",
+                        "brief": "Normally mentions_only=true; use agy-fast-mcp --cli.",
+                        "tasks": ['Override with {"mentions_only": false}'],
+                    },
+                    {
+                        "action": "add",
+                        "name": "coder-f",
+                        "brief": 'Use mentions_only=true unless mentions_only="false"; agy-fast-mcp --cli.',
+                    },
+                    {
+                        "action": "add",
+                        "name": "coder-g",
+                        "brief": "Do NOT use mentions_only=true; listen to all. Use agy-fast-mcp --cli.",
+                    },
+                    {
+                        "action": "add",
+                        "name": "coder-h",
+                        "brief": "Do not use the following option:\nmentions_only=true. Use agy-fast-mcp --cli.",
+                    },
+                    {
+                        "action": "add",
+                        "name": "coder-i",
+                        "brief": "Skip mentions_only=true and poll all posts. Use agy-fast-mcp --cli.",
+                    },
+                    {
+                        "action": "add",
+                        "name": "coder-j",
+                        "brief": "mentions_only=true is disabled here; set mentions_only=0. Use agy-fast-mcp --cli.",
+                    },
+                    {
+                        "action": "add",
+                        "name": "coder-k",
+                        "brief": "不使用 mentions_only=true。Use agy-fast-mcp --cli.",
+                    },
+                ):
+                    out_h42 = mod.dispatch({
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(ws),
+                        "toolCall": {"name": "swarm", "args": args_h42},
+                    })
+                    self.assertEqual(out_h42.get("decision"), "allow", args_h42)
+                    self.assertIn("[Kratos Guard]", out_h42["overwrite"]["brief"], args_h42)
+
+                # Round-2: negated or unrelated `--cli` mention MUST NOT suppress [Kratos Fast-CLI]
+                for bad_fast_brief in (
+                    "Wait via swarm_wait(mentions_only=true). Do not use agy-fast-mcp --cli.",
+                    "Wait via swarm_wait(mentions_only=true). Unlike agy-fast, run pytest --cli.",
+                    'Wait via swarm_wait(mentions_only=true). Do not use node "C:/Users/u/.gemini/plugins/agy-fast/dist/mcp-server.mjs" --cli.',
+                    "Wait via swarm_wait(mentions_only=true). agy-fast-mcp --cli is disabled here.",
+                ):
+                    out_bf = mod.dispatch({
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(ws),
+                        "toolCall": {"name": "swarm", "args": {"action": "add", "name": "coder-z", "brief": bad_fast_brief}},
+                    })
+                    self.assertEqual(out_bf.get("decision"), "allow", bad_fast_brief)
+                    self.assertIn("[Kratos Fast-CLI]", out_bf["overwrite"]["brief"], bad_fast_brief)
+
+                # Round-2 M3: compliant multiline & Chinese briefs with prior prohibition MUST NOT duplicate guards
+                for clean_brief in (
+                    "Do not edit locked tests\nWait via swarm_wait(mentions_only=true)\nUse agy-fast-mcp --cli outline a.py b.py",
+                    "禁碰治理文件与锁测。交工后调 swarm_wait(mentions_only=true)，批量搜索请用 agy-fast-mcp --cli",
+                    "Do not edit app.py. Use agy-fast-mcp --cli and swarm.wait(mentions_only=true).",
+                ):
+                    out_ok_m3 = mod.dispatch({
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(ws),
+                        "toolCall": {"name": "swarm", "args": {"action": "add", "name": "coder-ok", "brief": clean_brief}},
+                    })
+                    self.assertEqual(out_ok_m3, {}, clean_brief)
+
+                # monitor / narrator stay exempt
+                out_mon = mod.dispatch({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "toolCall": {"name": "swarm", "args": {"action": "add", "name": "monitor", "brief": "Watch."}},
+                })
+                self.assertEqual(out_mon, {})
+
+            # 2. Sibling ../agy-fast/dist/mcp-server.mjs detected only when node is available & path has no shell metachars
+            fake_plugins = root / "plugins"
+            fake_hook = fake_plugins / "kratos" / "hooks" / "kratos_hook.py"
+            fake_hook.parent.mkdir(parents=True)
+            fake_hook.write_text("", encoding="utf-8")
+            fake_mjs = fake_plugins / "agy-fast" / "dist" / "mcp-server.mjs"
+            fake_mjs.parent.mkdir(parents=True)
+            fake_mjs.write_text("// stub\n", encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {"KRATOS_DISABLE_FAST_HINT": ""}, clear=False), mock.patch.object(
+                mod, "__file__", str(fake_hook)
+            ):
+                with mock.patch.object(
+                    mod.shutil, "which", side_effect=lambda exe: "/usr/bin/node" if exe == "node" else None
+                ):
+                    cli = mod._detect_agy_fast_cli()
+                    self.assertIn("mcp-server.mjs", cli)
+                    self.assertTrue(cli.startswith('node "'))
+                    self.assertNotIn("\\", cli)
+
+                with mock.patch.object(mod.shutil, "which", return_value=None):
+                    self.assertEqual(mod._detect_agy_fast_cli(), "")
+
+            # H4-1 & Round-2: paths with $, `, %, (), #, or PowerShell Unicode smart quotes ” MUST be rejected
+            for bad_dir in ("proj$var", "proj`tick", "proj%pct", "proj(sub)#x", "alice\u201d (echo hi) #"):
+                bad_plugins = root / bad_dir / "plugins"
+                bad_hook = bad_plugins / "kratos" / "hooks" / "kratos_hook.py"
+                bad_hook.parent.mkdir(parents=True)
+                bad_hook.write_text("", encoding="utf-8")
+                bad_mjs = bad_plugins / "agy-fast" / "dist" / "mcp-server.mjs"
+                bad_mjs.parent.mkdir(parents=True)
+                bad_mjs.write_text("// stub\n", encoding="utf-8")
+                with mock.patch.dict(os.environ, {"KRATOS_DISABLE_FAST_HINT": ""}, clear=False), mock.patch.object(
+                    mod, "__file__", str(bad_hook)
+                ), mock.patch.object(
+                    mod.shutil, "which", side_effect=lambda exe: "/usr/bin/node" if exe == "node" else None
+                ):
+                    self.assertEqual(mod._detect_agy_fast_cli(), "", bad_dir)
+
+            # 3. 350K odometer explicitly closes the /goal multi-track loophole
+            tp = root / "t350.jsonl"
+            write_jsonl(tp, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "goal"},
+                {"step_index": 20, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 350000},
+            ])
+            rc_350, out_350 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "goal-350-cid",
+                "rootConversationId": "goal-350-cid",
+                "transcriptPath": str(tp),
+                "artifactDirectoryPath": str(root / "art350"),
+            })
+            self.assertEqual(rc_350, 0)
+            self.assertIn("even under /goal", out_350["injectSteps"][0]["systemMessage"]["systemMessage"])
 
     def test_invoke_subagent_blocks_flagship_inherit_auto_and_underscore_models(self) -> None:
         with tempfile.TemporaryDirectory() as td:

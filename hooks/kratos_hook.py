@@ -3,7 +3,8 @@
 
 Guards (active ONLY in workspaces containing `kratos/PROTOCOL.md`, strict fail-open):
 1. PreToolUse (`swarm`): ensures `swarm(action="add")` briefs enforce
-   `swarm_wait(mentions_only=true)` (hooks do not dispatch inside swarm workers).
+   `swarm_wait(mentions_only=true)` and, when `agy-fast` CLI is detected locally,
+   appends a 1-line batching CLI hint (hooks do not dispatch inside swarm workers).
 2. PreToolUse (`invoke_subagent`): blocks blind `inherit`/`auto`/`default`/unset `Model`
    when caller runs on a flagship tier (explicit flagship model names are allowed).
 3. PreInvocation (root coordinator only): backward tail-read of `transcriptPath` with a
@@ -17,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import tempfile
 
@@ -36,8 +38,30 @@ _FLAGSHIP_MODEL_RE = re.compile(
     re.IGNORECASE,
 )
 _EXEMPT_SWARM_NAME_RE = re.compile(r"^(?:monitor|narrator)(?:-\d+)?$", re.IGNORECASE)
-_MENTIONS_ONLY_TRUE_RE = re.compile(r"\bmentions_only\s*[:=]\s*true\b", re.IGNORECASE)
-_MENTIONS_ONLY_FALSE_RE = re.compile(r"\bmentions_only\s*[:=]\s*false\b", re.IGNORECASE)
+_MENTIONS_ONLY_TRUE_RE = re.compile(
+    r"""["'`]?\bmentions_only\b["'`]?\s*[:=]\s*["'`]?\btrue\b["'`]?""",
+    re.IGNORECASE,
+)
+_MENTIONS_ONLY_FALSE_RE = re.compile(
+    r"""["'`]?\bmentions_only\b["'`]?\s*[:=]\s*["'`]?\b(?:false|0|off)\b["'`]?""",
+    re.IGNORECASE,
+)
+_NEGATED_MENTIONS_TRUE_RE = re.compile(
+    r"""(?:(?:\b(?:do\s+not|don't|never|avoid|without|no|not|skip|ignore|omit|disable|disabled)\b|(?:不要|不用|不使用|禁用|禁止|跳过|忽略|禁|勿|别))(?:[:：][ \t]*\n|(?!\.\s)[^;,\n。；，!?！？]){0,60}?"""
+    r"""["'`]?\bmentions_only\b["'`]?\s*[:=]\s*["'`]?\btrue\b["'`]?"""
+    r"""|["'`]?\bmentions_only\b["'`]?\s*[:=]\s*["'`]?\btrue\b["'`]?(?:(?!\.\s)[^;,\n。；，!?！？]){0,30}?(?:\b(?:disabled|ignored|skipped|off|forbidden)\b|(?:禁用|无效|跳过)))""",
+    re.IGNORECASE,
+)
+_AGY_FAST_CLI_RE = re.compile(
+    r"""(?:\[Kratos Fast-CLI\]|\bagy-fast-mcp\s+--cli\b|mcp-server\.mjs["']?\s+--cli\b)""",
+    re.IGNORECASE,
+)
+_NEGATED_FAST_CLI_RE = re.compile(
+    r"""(?:(?:\b(?:do\s+not|don't|never|avoid|without|no|not|skip|ignore|disable|disabled)\b|(?:不要|不用|不使用|禁用|禁止|跳过|忽略|禁|勿|别))(?:[:：][ \t]*\n|(?!\.\s)[^;,\n。；，!?！？]){0,140}?(?:\bagy-fast|mcp-server\.mjs)"""
+    r"""|(?:\bagy-fast-mcp\s+--cli\b|mcp-server\.mjs["']?\s+--cli\b)(?:(?!\.\s)[^;,\n。；，!?！？]){0,30}?(?:\b(?:disabled|ignored|skipped|off|forbidden|unavailable)\b|(?:禁用|无效|不可用|跳过)))""",
+    re.IGNORECASE,
+)
+_SAFE_CLI_PATH_RE = re.compile(r"^[A-Za-z0-9_./:@ +\-]+$")
 _EXEMPT_SUBAGENT_TYPES = frozenset({"image-generator"})
 _DENIED_SUBAGENT_MODELS = frozenset({"", "inherit", "auto", "default"})
 _AUTO_CALLER_MODELS = frozenset({"", "auto", "default"})
@@ -45,6 +69,29 @@ _MENTIONS_GUARD_LINE = (
     "[Kratos Guard] Wait via swarm_wait(mentions_only=true) passing received max seq "
     "to since (never own post seq); stay silent unless @mentioned."
 )
+
+
+def _detect_agy_fast_cli() -> str:
+    """Detect local `agy-fast` CLI with zero subprocess calls (fail-open, empty if absent)."""
+    if os.environ.get("KRATOS_DISABLE_FAST_HINT", "").strip().lower() in {"1", "true", "yes"}:
+        return ""
+    if shutil.which("agy-fast-mcp"):
+        return "agy-fast-mcp --cli"
+    plugin_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    sibling_mjs = os.path.join(os.path.dirname(plugin_root), "agy-fast", "dist", "mcp-server.mjs")
+    if os.path.isfile(sibling_mjs) and shutil.which("node"):
+        norm = sibling_mjs.replace("\\", "/")
+        if _SAFE_CLI_PATH_RE.fullmatch(norm):
+            return f'node "{norm}" --cli'
+    return ""
+
+
+def _build_fast_cli_guard_line(fast_cli: str) -> str:
+    return (
+        f"[Kratos Fast-CLI] Swarm workers lack MCP; batch multi-search/outline/multi-edit via "
+        f"`{fast_cli}` (e.g. `search --text <q>`, `outline <f1> <f2>`, "
+        f"`edit --best-effort --from-file <json>`; `--help` for flags)."
+    )
 
 
 def _models_doc_path() -> str:
@@ -173,12 +220,25 @@ def handle_pre_tool_use(payload: dict) -> dict:
         combined_text = (brief if has_brief else "") + "\n" + (
             "\n".join(str(t) for t in tasks) if has_tasks else ""
         )
-        if has_brief and _MENTIONS_ONLY_TRUE_RE.search(brief) and not _MENTIONS_ONLY_FALSE_RE.search(combined_text):
+        additions: list[str] = []
+        if not (
+            has_brief
+            and _MENTIONS_ONLY_TRUE_RE.search(brief)
+            and not _MENTIONS_ONLY_FALSE_RE.search(combined_text)
+            and not _NEGATED_MENTIONS_TRUE_RE.search(combined_text)
+        ):
+            additions.append(_MENTIONS_GUARD_LINE)
+        if not (has_brief and _AGY_FAST_CLI_RE.search(brief) and not _NEGATED_FAST_CLI_RE.search(combined_text)):
+            fast_cli = _detect_agy_fast_cli()
+            if fast_cli:
+                additions.append(_build_fast_cli_guard_line(fast_cli))
+        if not additions:
             return {}
+        extra_block = "\n".join(additions)
         new_brief = (
-            brief.rstrip() + "\n\n" + _MENTIONS_GUARD_LINE
+            brief.rstrip() + "\n\n" + extra_block
             if has_brief
-            else _MENTIONS_GUARD_LINE
+            else extra_block
         )
         return {"decision": "allow", "overwrite": {"brief": new_brief}}
 
@@ -395,13 +455,14 @@ def handle_pre_invocation(payload: dict) -> dict:
     if top_k >= 350:
         user_md = (
             f"⚠️ **Kratos Odometer**: Context reached **~{approx_k}K** tokens "
-            "(nearing 500K auto-compaction). Recommend `/compact` or a fresh window "
-            "after the current milestone."
+            "(nearing 500K auto-compaction). Finish the current milestone/Track and "
+            "switch to a fresh window or `/compact` (do not start another Track here)."
         )
         sys_msg = (
             f"[kratos-odometer] Context ~{approx_k}K tokens (>=350K, nearing 500K "
             "auto-compaction). Do not expand scope or start another Track in this "
-            "window; wrap up the current milestone and advise /compact or a fresh window."
+            "window (even under /goal); finish the current milestone/Track cleanly "
+            "and hand off to a fresh window or /compact."
         )
     else:
         user_md = (

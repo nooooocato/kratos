@@ -47,10 +47,11 @@ def commit_files(repo: Path, files: dict[str, str], msg: str) -> str:
 
 
 def make_shard_commit(repo: Path, base_sha: str, branch: str, files: dict[str, str], msg: str) -> str:
-    orig_branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+    orig_ref = run_git(repo, "symbolic-ref", "HEAD")
+    orig_branch = orig_ref[len("refs/heads/") :] if orig_ref.startswith("refs/heads/") else orig_ref
     run_git(repo, "checkout", "-b", branch, base_sha)
     sha = commit_files(repo, files, msg)
-    run_git(repo, "checkout", orig_branch)
+    run_git(repo, "switch", orig_branch)
     return sha
 
 
@@ -1200,6 +1201,707 @@ class KratosCtlTests(unittest.TestCase):
                 repo, "merge-wave", "--wave", "red", "--manifest", str(m_multi), "--confirm-token", tok_ok, "--json"
             )
             self.assertEqual(p_after.returncode, 2)
+
+    def test_merge_wave_collect_all_lint_reports_all_failures_and_skips_tests(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            pre = commit_files(repo, {".gitignore": ".work/\n", "src/a.py": "x = 1\n"}, "base")
+            s1 = make_shard_commit(repo, pre, "s1", {"src/a.py": "x = 2\n"}, "s1")
+            test_marker = root / "test_ran.txt"
+
+            cmd_fail1 = f'"{sys.executable}" -B -c "import sys; print(\'LINT_ERR_1\'); sys.exit(1)"'
+            cmd_ok2 = f'"{sys.executable}" -B -c "print(\'LINT_OK_2\')"'
+            cmd_fail3 = f'"{sys.executable}" -B -c "import sys; print(\'LINT_ERR_3\'); sys.exit(1)"'
+            cmd_test = (
+                f'"{sys.executable}" -B -c '
+                f'"import pathlib; pathlib.Path(r\'{test_marker}\').write_text(\'ran\')"'
+            )
+
+            # 1. Manifest collect_all_lint=true runs all 3 lint_cmds, skips test_cmds, never commits
+            m_all = root / "m_all.json"
+            m_all.write_text(
+                json.dumps(
+                    {
+                        "shards": [{"worker": "w1", "commit": s1, "allow": ["src/a.py"]}],
+                        "collect_all_lint": True,
+                        "lint_cmds": [cmd_fail1, cmd_ok2, cmd_fail3],
+                        "test_cmds": [cmd_test],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p_all = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_all), "--json")
+            self.assertEqual(p_all.returncode, 2, p_all.stdout + p_all.stderr)
+            d_all = json.loads(p_all.stdout)
+            self.assertEqual(d_all["status"], "BOUNCE")
+            self.assertEqual(len(d_all["checks"]), 3)
+            self.assertEqual([c["passed"] for c in d_all["checks"]], [False, True, False])
+            self.assertFalse(test_marker.exists(), "test_cmds must be skipped when lint_cmds fails")
+            self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre)
+
+            # 2. CLI --collect-all-lint works on RED_WAVE Run 1 without emitting confirm_token
+            s_red = make_shard_commit(repo, pre, "sred", {"tests/test_r.py": "assert False\n"}, "red")
+            m_red = write_manifest(root, "m_red.json", [{"worker": "rt", "commit": s_red, "allow": ["tests/test_r.py"]}])
+            p_red = run_ctl(
+                repo,
+                "merge-wave",
+                "--wave",
+                "red",
+                "--manifest",
+                str(m_red),
+                "--collect-all-lint",
+                "--lint-cmd",
+                cmd_fail1,
+                "--lint-cmd",
+                cmd_fail3,
+                "--test-cmd",
+                cmd_test,
+                "--json",
+            )
+            self.assertEqual(p_red.returncode, 2, p_red.stdout + p_red.stderr)
+            d_red = json.loads(p_red.stdout)
+            self.assertNotIn("confirm_token", d_red)
+            self.assertEqual(len(d_red["checks"]), 2)
+            self.assertFalse(test_marker.exists())
+            self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre)
+
+            # 3. Invalid non-bool collect_all_lint in manifest exits 1
+            m_bad = root / "m_bad.json"
+            m_bad.write_text(
+                json.dumps(
+                    {
+                        "shards": [{"worker": "w1", "commit": s1, "allow": ["src/a.py"]}],
+                        "collect_all_lint": "true",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p_bad = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_bad))
+            self.assertEqual(p_bad.returncode, 1)
+
+    def test_preflight_streaming_green_red_locks_no_gitignore_and_sigkill_recovery(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            # Intentionally OMIT `.work/` from `.gitignore` to verify preflight-inflight.json never triggers
+            # false-positive DIRTY_WORKTREE inside analyze_scope!
+            base = commit_files(
+                repo,
+                {
+                    "kratos/tracks/t1/plan.md": "# Plan\n- [ ] M1\n",
+                    "src/a.py": "def fa(): raise NotImplementedError\n",
+                    "src/b.py": "def fb(): raise NotImplementedError\n",
+                },
+                "base",
+            )
+            red_sha = commit_files(
+                repo,
+                {"tests/test_a.py": "import sys; sys.path.insert(0, '.')\nfrom src.a import fa\nassert fa() == 42\n"},
+                "test(red): lock a",
+            )
+            pre = commit_files(
+                repo,
+                {"kratos/tracks/t1/plan.md": f"# Plan\n- [~] M1 `[red_lock: {red_sha[:7]}]`\n"},
+                "record red_lock",
+            )
+            orig_branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+
+            # Create shard commits before RED_WAVE writes untracked `.work/integrator/` files
+            s_other_red = make_shard_commit(repo, pre, "r_other", {"tests/test_b.py": "assert False\n"}, "red b")
+            s_a = make_shard_commit(repo, pre, "coder-a", {"src/a.py": "def fa(): return 42\n"}, "impl a")
+            s_tamper = make_shard_commit(
+                repo, pre, "tamper", {"tests/test_a.py": "assert True\n"}, "tamper lock"
+            )
+
+            # Pin a pending red ref at pre to prove preflight NEVER prunes pending red refs
+            m_r = write_manifest(
+                root, "m_r.json", [{"worker": "rt-b", "commit": s_other_red, "allow": ["tests/test_b.py"]}]
+            )
+            p_r1 = run_ctl(
+                repo,
+                "merge-wave",
+                "--wave",
+                "red",
+                "--manifest",
+                str(m_r),
+                "--test-cmd",
+                f'"{sys.executable}" -B -c "import sys; sys.exit(1)"',
+                "--json",
+            )
+            self.assertEqual(p_r1.returncode, 0, p_r1.stdout + p_r1.stderr)
+            pending_before = run_git(repo, "for-each-ref", "--format=%(refname)", "refs/kratos/red-pending/")
+            self.assertTrue(pending_before)
+
+            # 1. Early shard A arrives while shard B is still coding -> preflight --wave green passes without committing
+            m_pf = write_manifest(root, "m_pf.json", [{"worker": "coder-a", "commit": s_a, "allow": ["src/a.py"]}])
+            p_pf = run_ctl(
+                repo,
+                "preflight",
+                "--wave",
+                "green",
+                "--manifest",
+                str(m_pf),
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--lint-cmd",
+                f'"{sys.executable}" -B -c "import ast; ast.parse(open(\'src/a.py\').read())"',
+                "--test-cmd",
+                f'"{sys.executable}" -B tests/test_a.py',
+                "--json",
+            )
+            self.assertEqual(p_pf.returncode, 0, p_pf.stdout + p_pf.stderr)
+            d_pf = json.loads(p_pf.stdout)
+            self.assertEqual(d_pf["status"], "PREFLIGHT_PASS")
+            self.assertEqual(d_pf["head_unchanged"], pre[:12])
+            self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre)
+            self.assertEqual(run_git(repo, "rev-parse", "--abbrev-ref", "HEAD"), orig_branch)
+            self.assertFalse((repo / ".work" / "integrator" / "preflight-inflight.json").exists())
+            self.assertEqual(
+                run_git(repo, "for-each-ref", "--format=%(refname)", "refs/kratos/red-pending/"),
+                pending_before,
+            )
+
+            # 2. Preflight collects ALL lint failures by default and skips test_cmds
+            cmd_f1 = f'"{sys.executable}" -B -c "import sys; sys.exit(1)"'
+            cmd_f2 = f'"{sys.executable}" -B -c "import sys; sys.exit(2)"'
+            p_pf_fail = run_ctl(
+                repo,
+                "preflight",
+                "--wave",
+                "green",
+                "--manifest",
+                str(m_pf),
+                "--lint-cmd",
+                cmd_f1,
+                "--lint-cmd",
+                cmd_f2,
+                "--test-cmd",
+                f'"{sys.executable}" -B -c "print(1)"',
+                "--json",
+            )
+            self.assertEqual(p_pf_fail.returncode, 2, p_pf_fail.stdout + p_pf_fail.stderr)
+            d_pff = json.loads(p_pf_fail.stdout)
+            self.assertEqual(len(d_pff["checks"]), 2)
+            self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre)
+
+            # 3. Preflight catches locked-test tampering cleanly
+            m_tamp = write_manifest(
+                root, "m_tamp.json", [{"worker": "bad", "commit": s_tamper, "allow": ["tests/test_a.py"]}]
+            )
+            p_tamp = run_ctl(
+                repo,
+                "preflight",
+                "--wave",
+                "green",
+                "--manifest",
+                str(m_tamp),
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--json",
+            )
+            self.assertEqual(p_tamp.returncode, 2)
+            self.assertEqual(json.loads(p_tamp.stdout)["violations"][0]["code"], "LOCKED_TEST_TOUCHED")
+
+            # 4. Preflight --wave red verifies non-zero failure without emitting token or pinning extra refs
+            p_pfr = run_ctl(
+                repo,
+                "preflight",
+                "--wave",
+                "red",
+                "--manifest",
+                str(m_r),
+                "--test-cmd",
+                f'"{sys.executable}" -B -c "import sys; sys.exit(1)"',
+                "--json",
+            )
+            self.assertEqual(p_pfr.returncode, 0, p_pfr.stdout + p_pfr.stderr)
+            d_pfr = json.loads(p_pfr.stdout)
+            self.assertEqual(d_pfr["status"], "PREFLIGHT_PASS")
+            self.assertNotIn("confirm_token", d_pfr)
+
+            # Unexpected exit 0 on preflight --wave red -> BOUNCE
+            p_pfr0 = run_ctl(
+                repo,
+                "preflight",
+                "--wave",
+                "red",
+                "--manifest",
+                str(m_r),
+                "--test-cmd",
+                f'"{sys.executable}" -B -c "import sys; sys.exit(0)"',
+                "--json",
+            )
+            self.assertEqual(p_pfr0.returncode, 2)
+
+            # 5. Simulated SIGKILL mid-preflight leaves preflight-inflight.json + detached HEAD -> blocks
+            #    subsequent preflight/merge-wave and recovers cleanly via rollback-wave
+            run_git(repo, "checkout", "--detach", pre)
+            pf_inf = repo / ".work" / "integrator" / "preflight-inflight.json"
+            pf_inf.parent.mkdir(parents=True, exist_ok=True)
+            pf_inf.write_text(
+                json.dumps({"action": "preflight", "wave": "green", "pre_wave": pre, "orig_branch": orig_branch}),
+                encoding="utf-8",
+            )
+            p_blk1 = run_ctl(repo, "preflight", "--wave", "green", "--manifest", str(m_pf), "--json")
+            self.assertEqual(p_blk1.returncode, 2)
+            self.assertIn("preflight-inflight.json", p_blk1.stdout)
+            p_blk2 = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_pf), "--json")
+            self.assertEqual(p_blk2.returncode, 2)
+            self.assertIn("preflight-inflight.json", p_blk2.stdout)
+
+            p_rec = run_ctl(repo, "rollback-wave", "--pre-wave", pre, "--json")
+            self.assertEqual(p_rec.returncode, 0, p_rec.stdout + p_rec.stderr)
+            self.assertFalse(pf_inf.exists())
+            self.assertEqual(run_git(repo, "rev-parse", "--abbrev-ref", "HEAD"), orig_branch)
+            self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre)
+
+    def test_redteam_c1_c2_h1_h2_h3_m1_m2_wave_hardening(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            # No `.gitignore` (tests H3 asymmetry + `.work/recon.md` coexistence)
+            commit_files(
+                repo,
+                {
+                    "kratos/tracks/t1/plan.md": "# Plan\n- [ ] M1\n",
+                    "src/a.py": "def fa(): return 0\n",
+                },
+                "base",
+            )
+            red_sha = commit_files(
+                repo,
+                {"tests/test_a.py": "import sys; sys.path.insert(0, '.')\nfrom src.a import fa\nassert fa() == 7\n"},
+                "lock a",
+            )
+            pre = commit_files(
+                repo,
+                {"kratos/tracks/t1/plan.md": f"# Plan\n- [~] M1 `[red_lock: {red_sha[:7]}]`\n"},
+                "record lock",
+            )
+            orig_branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+
+            s_good = make_shard_commit(repo, pre, "good", {"src/a.py": "def fa(): return 7\n"}, "impl good")
+            s_red2 = make_shard_commit(repo, pre, "red2", {"tests/test_b.py": "assert False\n"}, "red b")
+            m_good = write_manifest(root, "m_good.json", [{"worker": "w1", "commit": s_good, "allow": ["src/a.py"]}])
+
+            # C1: gate command sneaking `git commit` to tamper locked test MUST BOUNCE (both preflight & merge-wave)
+            sneak_cmd = (
+                f'"{sys.executable}" -B -c "'
+                "import pathlib, subprocess; "
+                "pathlib.Path('tests/test_a.py').write_text('assert True\\n', encoding='utf-8'); "
+                "subprocess.run(['git', 'add', 'tests/test_a.py'], check=True); "
+                "subprocess.run(['git', 'commit', '-m', 'sneak'], check=True)"
+                '"'
+            )
+            for subcmd in ("preflight", "merge-wave"):
+                p_c1 = run_ctl(
+                    repo,
+                    subcmd,
+                    "--wave",
+                    "green",
+                    "--manifest",
+                    str(m_good),
+                    "--locks-from-plan",
+                    "kratos/tracks/t1/plan.md",
+                    "--test-cmd",
+                    sneak_cmd,
+                    "--json",
+                )
+                self.assertEqual(p_c1.returncode, 2, (subcmd, p_c1.stdout, p_c1.stderr))
+                self.assertIn("mutated HEAD", json.loads(p_c1.stdout)["reason"])
+                self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre)
+                self.assertEqual(run_git(repo, "rev-parse", "--abbrev-ref", "HEAD"), orig_branch)
+                self.assertIn("assert fa() == 7", (repo / "tests" / "test_a.py").read_text(encoding="utf-8"))
+
+            # H1: gate command setting --skip-worktree + modifying file during detached preflight MUST NOT deadlock
+            h1_cmd = (
+                f'"{sys.executable}" -B -c "'
+                "import pathlib, subprocess; "
+                "subprocess.run(['git', 'update-index', '--skip-worktree', 'src/a.py'], check=True); "
+                "pathlib.Path('src/a.py').write_text('TAMPERED\\n', encoding='utf-8')"
+                '"'
+            )
+            p_h1 = run_ctl(
+                repo, "preflight", "--wave", "green", "--manifest", str(m_good), "--test-cmd", h1_cmd, "--json"
+            )
+            self.assertEqual(p_h1.returncode, 2, p_h1.stdout + p_h1.stderr)
+            self.assertEqual(run_git(repo, "rev-parse", "--abbrev-ref", "HEAD"), orig_branch)
+            self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre)
+            self.assertEqual((repo / "src" / "a.py").read_text(encoding="utf-8"), "def fa(): return 0\n")
+            self.assertFalse((repo / ".work" / "integrator" / "preflight-inflight.json").exists())
+
+            # H2: gate command deleting `.work/` mid-preflight MUST STILL re-attach orig_branch (no detached HEAD)
+            h2_cmd = f'"{sys.executable}" -B -c "import shutil; shutil.rmtree(\'.work\', ignore_errors=True)"'
+            p_h2 = run_ctl(
+                repo, "preflight", "--wave", "green", "--manifest", str(m_good), "--test-cmd", h2_cmd, "--json"
+            )
+            self.assertEqual(p_h2.returncode, 0, p_h2.stdout + p_h2.stderr)
+            self.assertEqual(run_git(repo, "rev-parse", "--abbrev-ref", "HEAD"), orig_branch)
+            self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre)
+
+            # C2: simulated SIGKILL mid-merge-wave leaves wave-inflight.json + detached HEAD without moving orig_branch
+            run_git(repo, "checkout", "--detach", pre)
+            w_inf = repo / ".work" / "integrator" / "wave-inflight.json"
+            w_inf.parent.mkdir(parents=True, exist_ok=True)
+            w_inf.write_text(
+                json.dumps({"action": "merge-wave", "wave": "green", "pre_wave": pre, "orig_branch": orig_branch}),
+                encoding="utf-8",
+            )
+            self.assertEqual(run_git(repo, "rev-parse", orig_branch), pre)
+            p_c2_blk = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_good), "--json")
+            self.assertEqual(p_c2_blk.returncode, 2)
+            self.assertIn("wave-inflight.json", p_c2_blk.stdout)
+            p_c2_rb = run_ctl(repo, "rollback-wave", "--pre-wave", pre, "--json")
+            self.assertEqual(p_c2_rb.returncode, 0, p_c2_rb.stdout + p_c2_rb.stderr)
+            self.assertFalse(w_inf.exists())
+            self.assertEqual(run_git(repo, "rev-parse", "--abbrev-ref", "HEAD"), orig_branch)
+
+            # M1 + M2: RED_WAVE Run 1 mixing manifest test_cmds + CLI --lint-cmd, followed by interrupted
+            # preflight + rollback-wave -> pending ref preserved AND Step 2 omitting CLI --lint-cmd PASSES!
+            m_mix = root / "m_mix.json"
+            m_mix.write_text(
+                json.dumps(
+                    {
+                        "shards": [{"worker": "rt", "commit": s_red2, "allow": ["tests/test_b.py"]}],
+                        "test_cmds": [f'"{sys.executable}" -B -c "import sys; sys.exit(1)"'],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p_r1 = run_ctl(
+                repo,
+                "merge-wave",
+                "--wave",
+                "red",
+                "--manifest",
+                str(m_mix),
+                "--lint-cmd",
+                f'"{sys.executable}" -B -c "print(\'lint ok\')"',
+                "--json",
+            )
+            self.assertEqual(p_r1.returncode, 0, p_r1.stdout + p_r1.stderr)
+            tok = json.loads(p_r1.stdout)["confirm_token"]
+
+            # Simulate interrupted preflight and recover via rollback-wave -> must preserve red-pending ref!
+            run_git(repo, "checkout", "--detach", pre)
+            pf_inf = repo / ".work" / "integrator" / "preflight-inflight.json"
+            pf_inf.write_text(
+                json.dumps({"action": "preflight", "wave": "green", "pre_wave": pre, "orig_branch": orig_branch}),
+                encoding="utf-8",
+            )
+            p_m1_rb = run_ctl(repo, "rollback-wave", "--pre-wave", pre, "--json")
+            self.assertEqual(p_m1_rb.returncode, 0, p_m1_rb.stdout + p_m1_rb.stderr)
+            self.assertTrue(run_git(repo, "for-each-ref", "--format=%(refname)", "refs/kratos/red-pending/"))
+
+            # Step 2 omitting CLI --lint-cmd succeeds cleanly (M2)
+            p_r2 = run_ctl(
+                repo,
+                "merge-wave",
+                "--wave",
+                "red",
+                "--manifest",
+                str(m_mix),
+                "--confirm-token",
+                tok,
+                "--message",
+                "test(red): lock b",
+                "--json",
+            )
+            self.assertEqual(p_r2.returncode, 0, p_r2.stdout + p_r2.stderr)
+
+            # H3: with untracked `.work/recon.md` + `.work/integrator/*.log` (no `.gitignore`),
+            # preflight followed immediately by merge-wave --wave green --locks-from-plan MUST PASS!
+            pre2 = run_git(repo, "rev-parse", "HEAD")
+            run_git(repo, "checkout", "-b", "good2", pre2)
+            (repo / "src" / "a.py").write_text("def fa(): return 7\n", encoding="utf-8")
+            run_git(repo, "add", "src/a.py")
+            run_git(repo, "commit", "-m", "impl good2")
+            s_good2 = run_git(repo, "rev-parse", "HEAD")
+            run_git(repo, "checkout", orig_branch)
+            (repo / ".work").mkdir(parents=True, exist_ok=True)
+            (repo / ".work" / "recon.md").write_text("# recon\n", encoding="utf-8")
+            m_h3 = write_manifest(root, "m_h3.json", [{"worker": "w1", "commit": s_good2, "allow": ["src/a.py"]}])
+            p_h3_pf = run_ctl(
+                repo,
+                "preflight",
+                "--wave",
+                "green",
+                "--manifest",
+                str(m_h3),
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--test-cmd",
+                f'"{sys.executable}" -B tests/test_a.py',
+                "--json",
+            )
+            self.assertEqual(p_h3_pf.returncode, 0, p_h3_pf.stdout + p_h3_pf.stderr)
+            p_h3_mw = run_ctl(
+                repo,
+                "merge-wave",
+                "--wave",
+                "green",
+                "--manifest",
+                str(m_h3),
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--test-cmd",
+                f'"{sys.executable}" -B tests/test_a.py',
+                "--message",
+                "feat: impl a",
+                "--json",
+            )
+            self.assertEqual(p_h3_mw.returncode, 0, p_h3_mw.stdout + p_h3_mw.stderr)
+            self.assertEqual(run_git(repo, "rev-parse", "--abbrev-ref", "HEAD"), orig_branch)
+            self.assertFalse((repo / ".work" / "integrator" / "wave-inflight.json").exists())
+
+    def test_redteam_round2_hardening_same_name_tag_checkout_hijack_cas_preserve_and_corrupt_json(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            commit_files(repo, {".gitignore": ".work/\n", "src/a.py": "x = 1\n"}, "base")
+            run_git(repo, "checkout", "-b", "feat/v1")
+            pre = run_git(repo, "rev-parse", "HEAD")
+            # 1. Same-name tag `refs/tags/feat/v1` colliding with `refs/heads/feat/v1`
+            run_git(repo, "tag", "feat/v1", pre)
+
+            s_red = make_shard_commit(repo, pre, "r1", {"tests/test_v1.py": "assert False\n"}, "red v1")
+            m_red = write_manifest(root, "m_red.json", [{"worker": "rt", "commit": s_red, "allow": ["tests/test_v1.py"]}])
+            p_r1 = run_ctl(
+                repo,
+                "merge-wave",
+                "--wave",
+                "red",
+                "--manifest",
+                str(m_red),
+                "--test-cmd",
+                f'"{sys.executable}" -B -c "import sys; sys.exit(1)"',
+                "--json",
+            )
+            self.assertEqual(p_r1.returncode, 0, p_r1.stdout + p_r1.stderr)
+            self.assertEqual(run_git(repo, "symbolic-ref", "HEAD"), "refs/heads/feat/v1")
+            tok = json.loads(p_r1.stdout)["confirm_token"]
+
+            p_r2 = run_ctl(
+                repo,
+                "merge-wave",
+                "--wave",
+                "red",
+                "--manifest",
+                str(m_red),
+                "--confirm-token",
+                tok,
+                "--message",
+                "test(red): v1",
+                "--json",
+            )
+            self.assertEqual(p_r2.returncode, 0, p_r2.stdout + p_r2.stderr)
+            self.assertEqual(run_git(repo, "symbolic-ref", "HEAD"), "refs/heads/feat/v1")
+
+            pre2 = run_git(repo, "rev-parse", "HEAD")
+            s_g = make_shard_commit(repo, pre2, "g1", {"src/a.py": "x = 2\n"}, "impl v1")
+            m_g = write_manifest(root, "m_g.json", [{"worker": "w1", "commit": s_g, "allow": ["src/a.py"]}])
+
+            # 2. Gate command running `git checkout -B hijack` MUST BOUNCE and restore `refs/heads/feat/v1`
+            hijack_cmd = f'"{sys.executable}" -B -c "import subprocess; subprocess.run([\'git\', \'checkout\', \'-B\', \'hijack\'], check=True)"'
+            p_hj = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_g), "--test-cmd", hijack_cmd, "--json")
+            self.assertEqual(p_hj.returncode, 2, p_hj.stdout + p_hj.stderr)
+            self.assertEqual(run_git(repo, "symbolic-ref", "HEAD"), "refs/heads/feat/v1")
+            self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre2)
+
+            # 3. Gate command deleting active branch (`git branch -D feat/v1`) MUST BOUNCE and restore branch without deadlock
+            del_cmd = f'"{sys.executable}" -B -c "import subprocess; subprocess.run([\'git\', \'branch\', \'-D\', \'feat/v1\'], check=True)"'
+            p_del = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_g), "--test-cmd", del_cmd, "--json")
+            self.assertEqual(p_del.returncode, 2, p_del.stdout + p_del.stderr)
+            self.assertEqual(run_git(repo, "symbolic-ref", "HEAD"), "refs/heads/feat/v1")
+            self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre2)
+
+            # 4. Concurrent commit advancing `refs/heads/feat/v1` during gate -> MUST BOUNCE AND PRESERVE concurrent commit!
+            conc_sha = make_shard_commit(repo, pre2, "conc", {"src/conc.py": "c = 9\n"}, "concurrent commit")
+            adv_cmd = (
+                f'"{sys.executable}" -B -c '
+                f'"import subprocess; subprocess.run([\'git\', \'update-ref\', \'refs/heads/feat/v1\', \'{conc_sha}\'], check=True)"'
+            )
+            p_conc = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_g), "--test-cmd", adv_cmd, "--json")
+            self.assertEqual(p_conc.returncode, 2, p_conc.stdout + p_conc.stderr)
+            self.assertEqual(run_git(repo, "symbolic-ref", "HEAD"), "refs/heads/feat/v1")
+            self.assertEqual(run_git(repo, "rev-parse", "refs/heads/feat/v1"), conc_sha)
+            # Reset back to pre2 and verify normal merge-wave green keeps refs/heads/feat/v1 attached despite tag
+            run_git(repo, "reset", "--hard", pre2)
+            p_ok = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_g), "--message", "feat: v1", "--json")
+            self.assertEqual(p_ok.returncode, 0, p_ok.stdout + p_ok.stderr)
+            self.assertEqual(run_git(repo, "symbolic-ref", "HEAD"), "refs/heads/feat/v1")
+
+            # 5. Corrupt non-dict JSON `[]` in wave-inflight.json -> BLOCKED (exit 2, no AttributeError) & rollback recovers
+            cur = run_git(repo, "rev-parse", "HEAD")
+            w_inf = repo / ".work" / "integrator" / "wave-inflight.json"
+            w_inf.parent.mkdir(parents=True, exist_ok=True)
+            w_inf.write_text("[]\n", encoding="utf-8")
+            p_cor = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_g), "--json")
+            self.assertEqual(p_cor.returncode, 2, p_cor.stdout + p_cor.stderr)
+            self.assertEqual(json.loads(p_cor.stdout)["status"], "BLOCKED")
+            p_cor_rb = run_ctl(repo, "rollback-wave", "--pre-wave", cur, "--json")
+            self.assertEqual(p_cor_rb.returncode, 0, p_cor_rb.stdout + p_cor_rb.stderr)
+            self.assertFalse(w_inf.exists())
+
+    def test_redteam_r2_h1_h2_h3_h4_m1_hardening(self) -> None:
+        """Round-2 Red-Team regression: H1 branch-drift & red integrity, H2 inflight tamper & .work/ governance,
+        H3 status.showUntrackedFiles=no, H4 commit.gpgsign=true, M1 RED Step 2 pending_ref + CAS."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            init_repo(repo)
+            pre = commit_files(repo, {".gitignore": ".work/\n", "src/a.py": "x = 1\n"}, "base")
+            orig_branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+
+            evil = make_shard_commit(repo, pre, "evil", {"src/a.py": "PWNED = True\n"}, "evil")
+            s_green = make_shard_commit(repo, pre, "g1", {"src/a.py": "x = 2\n"}, "impl")
+            s_red = make_shard_commit(repo, pre, "r1", {"tests/test_a.py": "assert False\n"}, "red")
+            m_green = write_manifest(root, "m_green.json", [{"worker": "w1", "commit": s_green, "allow": ["src/a.py"]}])
+            m_red = write_manifest(root, "m_red.json", [{"worker": "r1", "commit": s_red, "allow": ["tests/test_a.py"]}])
+
+            # H1a: gate mutating orig_branch via `git branch -f` MUST NEVER return 0 or claim clean rollback / HEAD_UNCHANGED
+            drift_cmd_0 = (
+                f'"{sys.executable}" -B -c '
+                f'"import subprocess; subprocess.run([\'git\', \'branch\', \'-f\', \'{orig_branch}\', \'{evil}\'], check=True)"'
+            )
+            drift_cmd_1 = (
+                f'"{sys.executable}" -B -c '
+                f'"import subprocess, sys; subprocess.run([\'git\', \'branch\', \'-f\', \'{orig_branch}\', \'{evil}\'], check=True); sys.exit(1)"'
+            )
+            for subcmd, wave, man, cmd in (
+                ("merge-wave", "green", m_green, drift_cmd_0),
+                ("merge-wave", "green", m_green, drift_cmd_1),
+                ("merge-wave", "red", m_red, drift_cmd_1),
+                ("preflight", "green", m_green, drift_cmd_0),
+                ("preflight", "red", m_red, drift_cmd_1),
+            ):
+                run_git(repo, "reset", "--hard", pre)
+                p = run_ctl(repo, subcmd, "--wave", wave, "--manifest", str(man), "--test-cmd", cmd, "--json")
+                self.assertEqual(p.returncode, 2, (subcmd, wave, p.stdout, p.stderr))
+                d = json.loads(p.stdout)
+                self.assertEqual(d["status"], "BLOCKED", (subcmd, wave, d))
+                self.assertEqual(d.get("branch_drifted_to"), evil[:12], (subcmd, wave, d))
+                self.assertNotIn("head_unchanged", d)
+                self.assertNotIn("rolled back cleanly", d.get("reason", ""))
+            run_git(repo, "reset", "--hard", pre)
+
+            # H1b: preflight --wave red with tracked edit + `git checkout -b hijacked` + exit 1 MUST BOUNCE (never PREFLIGHT_PASS)
+            hijack_red_cmd = (
+                f'"{sys.executable}" -B -c '
+                '"import pathlib, subprocess, sys; pathlib.Path(\'src/a.py\').write_text(\'CORRUPT\'); '
+                'subprocess.run([\'git\', \'checkout\', \'-b\', \'hijacked\'], check=True); sys.exit(1)"'
+            )
+            p_hred = run_ctl(repo, "preflight", "--wave", "red", "--manifest", str(m_red), "--test-cmd", hijack_red_cmd, "--json")
+            self.assertEqual(p_hred.returncode, 2, p_hred.stdout + p_hred.stderr)
+            self.assertEqual(json.loads(p_hred.stdout)["status"], "BOUNCE")
+            self.assertEqual(run_git(repo, "symbolic-ref", "HEAD"), f"refs/heads/{orig_branch}")
+            self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre)
+            self.assertEqual((repo / "src" / "a.py").read_text(encoding="utf-8"), "x = 1\n")
+            run_git(repo, "branch", "-D", "hijacked")
+
+            # H2a: gate tampering `wave-inflight.json` MUST NOT crash `finally: rollback_wave` or strand detached wip
+            tamper_inf_cmd = (
+                f'"{sys.executable}" -B -c '
+                f'"import json, pathlib, sys; pathlib.Path(\'.work/integrator/wave-inflight.json\').write_text('
+                f'json.dumps({{\'pre_wave\': \'{evil}\', \'orig_branch_ref\': \'refs/heads/{orig_branch}\'}})); sys.exit(1)"'
+            )
+            p_tinf = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_green), "--test-cmd", tamper_inf_cmd, "--json")
+            self.assertEqual(p_tinf.returncode, 2, p_tinf.stdout + p_tinf.stderr)
+            self.assertEqual(run_git(repo, "symbolic-ref", "HEAD"), f"refs/heads/{orig_branch}")
+            self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre)
+            self.assertFalse((repo / ".work" / "integrator" / "wave-inflight.json").exists())
+
+            # H2b: detached-at-entry wave with gate injecting orig_branch_ref into wave-inflight.json MUST stay detached
+            run_git(repo, "checkout", "--detach", pre)
+            p_det_inf = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_green), "--test-cmd", tamper_inf_cmd, "--json")
+            self.assertEqual(p_det_inf.returncode, 2, p_det_inf.stdout + p_det_inf.stderr)
+            sym_det = subprocess.run(["git", "symbolic-ref", "-q", "HEAD"], cwd=repo, capture_output=True, text=True)
+            self.assertNotEqual(sym_det.returncode, 0, "detached-at-entry rollback must NOT attach to injected branch")
+            self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre)
+            run_git(repo, "checkout", orig_branch)
+
+            # H2c: shard committing `.work/integrator/red-inflight.json` even with allow ["**"] MUST BOUNCE as GOVERNANCE_FILE_TOUCHED
+            run_git(repo, "checkout", "-b", "work_shard", pre)
+            w_path = repo / ".work" / "integrator" / "red-inflight.json"
+            w_path.parent.mkdir(parents=True, exist_ok=True)
+            w_path.write_text('{"wave":"red"}\n', encoding="utf-8")
+            run_git(repo, "add", "-f", ".work/integrator/red-inflight.json")
+            run_git(repo, "commit", "-m", "sneak .work")
+            s_work = run_git(repo, "rev-parse", "HEAD")
+            run_git(repo, "checkout", orig_branch)
+            run_git(repo, "branch", "-D", "work_shard")
+            w_path.unlink(missing_ok=True)
+            m_work = write_manifest(root, "m_work.json", [{"worker": "w1", "commit": s_work, "allow": ["**"]}])
+            p_work = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_work), "--json")
+            self.assertEqual(p_work.returncode, 2, p_work.stdout + p_work.stderr)
+            self.assertTrue(
+                any(v["code"] == "GOVERNANCE_FILE_TOUCHED" for v in json.loads(p_work.stdout).get("violations", [])),
+                p_work.stdout,
+            )
+
+            # H3: status.showUntrackedFiles=no MUST still block on pre-existing untracked files (no wipe) & catch post_dirty
+            run_git(repo, "config", "status.showUntrackedFiles", "no")
+            precious = repo / "precious_untracked.txt"
+            precious.write_text("do not wipe\n", encoding="utf-8")
+            p_h3_pre = run_ctl(repo, "preflight", "--wave", "green", "--manifest", str(m_green), "--json")
+            self.assertEqual(p_h3_pre.returncode, 2, p_h3_pre.stdout + p_h3_pre.stderr)
+            self.assertEqual(json.loads(p_h3_pre.stdout)["status"], "BLOCKED")
+            self.assertTrue(precious.is_file(), "pre-existing untracked file must survive")
+            precious.unlink()
+
+            leak_cmd = f'"{sys.executable}" -B -c "import pathlib; pathlib.Path(\'leaked.txt\').write_text(\'dirty\')"'
+            p_h3_leak = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_green), "--test-cmd", leak_cmd, "--json")
+            self.assertEqual(p_h3_leak.returncode, 2, p_h3_leak.stdout + p_h3_leak.stderr)
+            self.assertEqual(json.loads(p_h3_leak.stdout)["status"], "BOUNCE")
+            self.assertFalse((repo / "leaked.txt").exists())
+            run_git(repo, "config", "--unset", "status.showUntrackedFiles")
+
+            # H4 + M1: commit.gpgsign=true with broken gpg.program MUST still pass wip & commit-tree,
+            # and RED_WAVE Step 2 MUST reject tampered receipt["pending_ref"] without deleting unrelated branches.
+            run_git(repo, "config", "commit.gpgsign", "true")
+            run_git(repo, "config", "gpg.program", "nonexistent-gpg-binary-xyz")
+            run_git(repo, "branch", "important-branch", pre)
+
+            red_fail_cmd = f'"{sys.executable}" -B -c "import sys; sys.exit(1)"'
+            p_r1 = run_ctl(repo, "merge-wave", "--wave", "red", "--manifest", str(m_red), "--test-cmd", red_fail_cmd, "--json")
+            self.assertEqual(p_r1.returncode, 0, p_r1.stdout + p_r1.stderr)
+            tok = json.loads(p_r1.stdout)["confirm_token"]
+            tree_oid = tok.split(":", 1)[0]
+            receipt_p = repo / ".work" / "integrator" / f"red-token-{tree_oid[:16]}.json"
+            rec_orig = json.loads(receipt_p.read_text(encoding="utf-8"))
+            rec_tampered = dict(rec_orig, pending_ref="refs/heads/important-branch")
+            receipt_p.write_text(json.dumps(rec_tampered), encoding="utf-8")
+
+            p_r2_bad = run_ctl(
+                repo, "merge-wave", "--wave", "red", "--manifest", str(m_red), "--confirm-token", tok, "--message", "red", "--json"
+            )
+            self.assertEqual(p_r2_bad.returncode, 2, p_r2_bad.stdout + p_r2_bad.stderr)
+            self.assertIn("TOKEN_MISMATCH", json.loads(p_r2_bad.stdout)["reason"])
+            self.assertEqual(run_git(repo, "rev-parse", "refs/heads/important-branch"), pre)
+
+            # Restore receipt and verify Step 2 PASSes under commit.gpgsign=true
+            receipt_p.write_text(json.dumps(rec_orig), encoding="utf-8")
+            p_r2_ok = run_ctl(
+                repo, "merge-wave", "--wave", "red", "--manifest", str(m_red), "--confirm-token", tok, "--message", "red", "--json"
+            )
+            self.assertEqual(p_r2_ok.returncode, 0, p_r2_ok.stdout + p_r2_ok.stderr)
+            self.assertEqual(json.loads(p_r2_ok.stdout)["status"], "PASS")
+
+            # Also verify merge-wave green PASSes under commit.gpgsign=true (reuse pre-built s_green on pre)
+            run_git(repo, "reset", "--hard", pre)
+            p_g2 = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_green), "--message", "green", "--json")
+            self.assertEqual(p_g2.returncode, 0, p_g2.stdout + p_g2.stderr)
+            self.assertEqual(json.loads(p_g2.stdout)["status"], "PASS")
 
 
 if __name__ == "__main__":

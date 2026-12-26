@@ -5,13 +5,16 @@ Pure Python stdlib + `git` CLI (zero external deps, zero language wordlists, zer
 Handles mechanical `/swarm` integrator Git wave operations safely across Windows/POSIX:
   - `merge-wave`     Pre-flight allowlist/governance/lock/overlap checks, sequential `--squash`,
                      isolated detached-worktree 2-step token-bound `red` verification, `verify_scope`
-                     audit for `green`, command execution with tree-kill timeout, atomic commit or
-                     clean rollback.
+                     audit for `green`, optional `--collect-all-lint` full lint collection, command
+                     execution with tree-kill timeout, atomic commit or clean rollback.
+  - `preflight`      Non-committing streaming preflight of 1..K arrived shards on detached HEAD
+                     (reuses warm incremental cache, collects all lint failures by default, never
+                     moves branch ref or emits tokens, always rolls back cleanly).
   - `rollback-wave`  Idempotent cross-OS reset to `<PRE_WAVE>`, `SQUASH_MSG` removal,
                      `git clean -fd -e .work/`, and optional `--rerun-cmd` baseline fact check.
 
 Exit codes:
-  0 = PASS or AWAITING_CONFIRM (clean `red` wave Run 1 awaiting human/integrator log review)
+  0 = PASS, PREFLIGHT_PASS, or AWAITING_CONFIRM (clean `red` wave Run 1 awaiting log review)
   2 = BOUNCE / CONFLICT / BLOCKED (mechanical rejection or gate failure; worktree kept clean)
   1 = ERROR (invalid args, bad manifest/SHA, missing repo/git)
 """
@@ -69,6 +72,7 @@ GOVERNANCE_PREFIXES: tuple[str, ...] = (
     "_agents/",
     "_agent/",
     ".githooks/",
+    ".work/",
 )
 _WIN_CMD_NOT_FOUND_RE = re.compile(
     r"(?:is not recognized as an internal or external command|不是内部或外部命令)",
@@ -200,8 +204,13 @@ def _matches_strict_allowlist(rel: str, allow_globs: list[str]) -> bool:
     return False
 
 
-def get_dirty_paths(repo: Path, *, ignore_work_dir: bool = False) -> list[str]:
-    proc = run_git(repo, ["status", "--porcelain"])
+def get_dirty_paths(
+    repo: Path,
+    *,
+    ignore_work_dir: bool = False,
+    tracked_only: bool = False,
+) -> list[str]:
+    proc = run_git(repo, ["status", "--porcelain", "-unormal"])
     if proc.returncode != 0:
         raise RuntimeError(f"git status failed: {proc.stderr.strip()}")
     dirty: list[str] = []
@@ -209,6 +218,8 @@ def get_dirty_paths(repo: Path, *, ignore_work_dir: bool = False) -> list[str]:
         if not ln.strip():
             continue
         code = ln[:2]
+        if tracked_only and code == "??":
+            continue
         path_part = ln[3:].strip().strip('"').replace("\\", "/")
         # Only ignore untracked `.work/` files (NEVER ignore staged/renamed/modified tracked entries).
         if ignore_work_dir and code == "??" and (path_part == ".work" or path_part.startswith(".work/")):
@@ -218,6 +229,105 @@ def get_dirty_paths(repo: Path, *, ignore_work_dir: bool = False) -> list[str]:
         tag = "S" if flag_label == "skip-worktree" else "h"
         dirty.append(f"{tag}  {rel} ({flag_label})")
     return dirty
+
+
+def _snapshot_head_refs(repo: Path) -> dict[str, str]:
+    proc = run_git(repo, ["for-each-ref", "--format=%(refname)%09%(objectname)", "refs/heads"])
+    if proc.returncode != 0:
+        return {}
+    out: dict[str, str] = {}
+    for ln in split_lf_lines(proc.stdout):
+        if "\t" not in ln:
+            continue
+        refname, oid = ln.split("\t", 1)
+        if refname:
+            out[refname] = oid.strip()
+    return out
+
+
+def _check_branch_drift(repo: Path, orig_branch_ref: str, pre_sha: str) -> str | None:
+    """Return current SHA if `orig_branch_ref` still exists and moved away from `pre_sha`."""
+    if not orig_branch_ref:
+        return None
+    chk = run_git(repo, ["rev-parse", "--verify", f"{orig_branch_ref}^{{commit}}"])
+    if chk.returncode == 0:
+        cur_sha = chk.stdout.strip()
+        if cur_sha and cur_sha != pre_sha:
+            return cur_sha
+    return None
+
+
+def _branch_drift_payload(
+    *,
+    action: str,
+    wave: str,
+    pre_sha: str,
+    orig_branch: str,
+    orig_branch_ref: str,
+    drifted_sha: str,
+    checks: list[dict],
+    log_path: Path | None,
+    shards: list[str] | None = None,
+) -> tuple[int, dict]:
+    label = orig_branch or orig_branch_ref
+    payload: dict = {
+        "action": action,
+        "wave": wave,
+        "status": "BLOCKED",
+        "pre_wave": pre_sha[:12],
+        "branch_drifted_to": drifted_sha[:12],
+        "branch_drifted_full": drifted_sha,
+        "reason": (
+            f"BRANCH_DRIFT: active branch `{label}` moved from `{pre_sha[:12]}` to `{drifted_sha[:12]}` "
+            "during wave (rogue gate mutation or concurrent commit); branch ref preserved to avoid data loss — "
+            f"inspect `git diff {pre_sha[:12]}..{drifted_sha[:12]}` and reset manually if unintended"
+        ),
+        "checks": checks,
+        "log_path": str(log_path) if log_path else None,
+    }
+    if shards is not None:
+        payload["shards"] = shards
+    return 2, payload
+
+
+def _check_post_cmd_integrity(
+    repo: Path,
+    *,
+    pre_sha: str,
+    pre_cmd_head: str,
+    pre_cmd_tree: str,
+    orig_branch_ref: str,
+    pre_heads: dict[str, str],
+) -> tuple[str | None, list[str]]:
+    """Verify detached HEAD, tree OID, orig_branch_ref, and refs/heads/* were untouched by gate commands."""
+    drifted_sha = _check_branch_drift(repo, orig_branch_ref, pre_sha)
+    if drifted_sha:
+        return drifted_sha, [f"active branch `{orig_branch_ref}` drifted to `{drifted_sha[:12]}`"]
+    issues: list[str] = []
+    post_cmd_ref = _current_branch_ref(repo)
+    if post_cmd_ref:
+        issues.append(f"HEAD attached to `{post_cmd_ref}`")
+    post_head_proc = run_git(repo, ["rev-parse", "HEAD"])
+    post_cmd_head = post_head_proc.stdout.strip() if post_head_proc.returncode == 0 else ""
+    if post_cmd_head != pre_cmd_head:
+        issues.append(f"HEAD moved from `{pre_cmd_head[:12]}` to `{post_cmd_head[:12] or '(missing)'}`")
+    post_tree_proc = run_git(repo, ["rev-parse", "HEAD^{tree}"])
+    post_cmd_tree = post_tree_proc.stdout.strip() if post_tree_proc.returncode == 0 else ""
+    if post_cmd_tree != pre_cmd_tree:
+        issues.append("HEAD tree mutated")
+    if orig_branch_ref:
+        orig_chk = run_git(repo, ["rev-parse", "--verify", f"{orig_branch_ref}^{{commit}}"])
+        if orig_chk.returncode != 0:
+            issues.append(f"active branch `{orig_branch_ref}` deleted")
+    post_heads = _snapshot_head_refs(repo)
+    if post_heads != pre_heads:
+        mutated: list[str] = []
+        for ref in sorted(set(pre_heads) | set(post_heads)):
+            if pre_heads.get(ref) != post_heads.get(ref):
+                mutated.append(ref)
+        if mutated:
+            issues.append(f"branch ref(s) mutated: {', '.join(mutated[:4])}")
+    return None, issues
 
 
 def _kill_process_tree(proc: subprocess.Popen[bytes]) -> None:
@@ -515,6 +625,22 @@ def _red_inflight_path(repo: Path) -> Path:
     return repo / ".work" / "integrator" / "red-inflight.json"
 
 
+def _wave_inflight_path(repo: Path) -> Path:
+    return repo / ".work" / "integrator" / "wave-inflight.json"
+
+
+def _preflight_inflight_path(repo: Path) -> Path:
+    return repo / ".work" / "integrator" / "preflight-inflight.json"
+
+
+def _inflight_marker_paths(repo: Path) -> tuple[tuple[Path, str], ...]:
+    return (
+        (_red_inflight_path(repo), "RED_WAVE"),
+        (_wave_inflight_path(repo), "WAVE"),
+        (_preflight_inflight_path(repo), "preflight"),
+    )
+
+
 def _red_pending_ref(tree_oid: str) -> str:
     return f"{RED_PENDING_REF_PREFIX}{tree_oid[:16]}"
 
@@ -524,28 +650,100 @@ def _stable_hash(payload: object) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _current_branch_name(repo: Path) -> str:
-    sym = run_git(repo, ["symbolic-ref", "--short", "HEAD"])
+def _read_json_dict(path: Path) -> dict:
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def _acquire_inflight_marker(inflight_p: Path, payload: dict) -> bool:
+    """Atomically create an inflight sentinel via O_CREAT|O_EXCL (returns False on concurrent clash)."""
+    inflight_p.parent.mkdir(parents=True, exist_ok=True)
+    raw = (json.dumps(payload, indent=2) + "\n").encode("utf-8")
+    try:
+        fd = os.open(str(inflight_p), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return False
+    try:
+        os.write(fd, raw)
+    finally:
+        os.close(fd)
+    return True
+
+
+def _current_branch_ref(repo: Path) -> str:
+    sym = run_git(repo, ["symbolic-ref", "HEAD"])
     if sym.returncode == 0 and sym.stdout.strip():
         return sym.stdout.strip()
+    return ""
+
+
+def _current_branch_name(repo: Path) -> str:
+    ref = _current_branch_ref(repo)
+    if ref.startswith("refs/heads/"):
+        return ref[len("refs/heads/") :]
+    if ref:
+        return ref
     return "HEAD"
 
 
-def _reattach_branch_if_needed(repo: Path, orig_branch: str) -> None:
-    if not orig_branch or orig_branch == "HEAD":
+def _branch_ref_from_name(branch_name: str, explicit_ref: str = "") -> str:
+    ref = explicit_ref.strip()
+    if ref.startswith("refs/heads/"):
+        return ref
+    name = branch_name.strip()
+    if not name or name == "HEAD":
+        return ""
+    if name.startswith("refs/heads/"):
+        return name
+    return f"refs/heads/{name}"
+
+
+def _reattach_branch_if_needed(
+    repo: Path,
+    orig_branch: str,
+    *,
+    orig_branch_ref: str = "",
+    restore_sha: str = "",
+) -> None:
+    target_ref = _branch_ref_from_name(orig_branch, orig_branch_ref)
+    if not target_ref:
         return
     # Only re-attach when currently detached (NEVER force-switch away from another active branch).
-    if _current_branch_name(repo) != "HEAD":
+    if _current_branch_ref(repo):
         return
+    ref_chk = run_git(repo, ["rev-parse", "--verify", f"{target_ref}^{{commit}}"])
+    if ref_chk.returncode != 0:
+        if not restore_sha:
+            raise RuntimeError(
+                f"branch ref `{target_ref}` no longer exists while restoring after detached wave."
+            )
+        mk = run_git(repo, ["update-ref", target_ref, restore_sha])
+        if mk.returncode != 0:
+            raise RuntimeError(
+                f"git update-ref {target_ref} {restore_sha[:12]} failed while restoring deleted branch: "
+                f"{mk.stderr.strip()}"
+            )
+    # Use `git symbolic-ref HEAD <refs/heads/...>` + `git reset --hard` instead of `git checkout`
+    # so same-name tags (e.g. refs/tags/v1 + refs/heads/v1) or `heads/*` branches NEVER stay detached.
+    sym = run_git(repo, ["symbolic-ref", "HEAD", target_ref])
+    if sym.returncode != 0:
+        raise RuntimeError(
+            f"git symbolic-ref HEAD {target_ref} failed while restoring branch: {sym.stderr.strip()}"
+        )
+    cur_sha = run_git(repo, ["rev-parse", "--verify", "HEAD^{commit}"])
+    if cur_sha.returncode != 0 or _current_branch_ref(repo) != target_ref:
+        raise RuntimeError(f"failed to verify re-attached branch ref `{target_ref}`.")
     for attempt in range(3):
-        chk = run_git(repo, ["checkout", "-f", orig_branch])
-        if chk.returncode == 0:
+        rst = run_git(repo, ["reset", "--hard", cur_sha.stdout.strip()])
+        if rst.returncode == 0:
             return
         if attempt < 2:
             time.sleep(0.3)
     raise RuntimeError(
-        f"git checkout -f {orig_branch} failed while restoring branch after detached wave: "
-        f"{chk.stderr.strip()}"
+        f"git reset --hard failed while syncing worktree to `{target_ref}`: {rst.stderr.strip()}"
     )
 
 
@@ -617,12 +815,17 @@ def rollback_wave(
     repo: Path,
     pre_wave: str,
     *,
+    orig_branch: str = "",
+    orig_branch_ref: str = "",
     rerun_cmd: str = "",
     timeout_sec: int = 300,
-    prune_pending_refs: bool = False,
+    prune_pending_refs: bool | None = False,
+    force_detach_on_mismatch: bool = False,
+    preserve_concurrent_branch: bool = False,
+    trust_caller_state: bool = False,
 ) -> dict:
     """Idempotently reset repo to `<pre_wave>`, remove `SQUASH_MSG`, clean untracked except `.work/`."""
-    # Resolve --pre-wave and validate against red-inflight.json BEFORE mutating branch/worktree.
+    # Resolve --pre-wave and validate against any inflight sentinel BEFORE mutating branch/worktree.
     rev = run_git(repo, ["rev-parse", "--verify", f"{pre_wave}^{{commit}}"])
     if rev.returncode != 0:
         raise RuntimeError(
@@ -631,32 +834,61 @@ def rollback_wave(
         )
     pre_sha = rev.stdout.strip()
 
-    inflight_p = _red_inflight_path(repo)
-    if inflight_p.is_file():
-        try:
-            inflight_data = json.loads(inflight_p.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            inflight_data = {}
-        inf_pre = str(inflight_data.get("pre_wave", "")).strip()
-        if inf_pre and pre_sha != inf_pre:
-            raise RuntimeError(
-                f"--pre-wave `{pre_sha[:12]}` does not match interrupted RED_WAVE pre_wave `{inf_pre[:12]}` "
-                f"in `{inflight_p.relative_to(repo).as_posix()}`. "
-                f"Next: pass `--pre-wave {inf_pre}` to restore safely without advancing or rewinding branch history."
-            )
-        orig_branch = str(inflight_data.get("orig_branch", "")).strip()
-        cur_branch = _current_branch_name(repo)
-        if orig_branch and orig_branch != "HEAD":
-            if cur_branch == "HEAD":
-                _reattach_branch_if_needed(repo, orig_branch)
-            elif cur_branch != orig_branch:
+    has_preflight_only = (
+        _preflight_inflight_path(repo).is_file()
+        and not _red_inflight_path(repo).is_file()
+        and not _wave_inflight_path(repo).is_file()
+    )
+    reattach_ref = _branch_ref_from_name(orig_branch, orig_branch_ref)
+    cur_ref = _current_branch_ref(repo)
+    if not trust_caller_state:
+        for inflight_p, marker_label in _inflight_marker_paths(repo):
+            if not inflight_p.is_file():
+                continue
+            inflight_data = _read_json_dict(inflight_p)
+            inf_pre = str(inflight_data.get("pre_wave", "")).strip()
+            if inf_pre and pre_sha != inf_pre:
                 raise RuntimeError(
-                    f"active branch `{cur_branch}` does not match interrupted RED_WAVE branch `{orig_branch}` "
-                    f"recorded in `{inflight_p.relative_to(repo).as_posix()}`. "
-                    f"Next: switch back to `{orig_branch}` or verify state before rollback."
+                    f"--pre-wave `{pre_sha[:12]}` does not match interrupted {marker_label} pre_wave `{inf_pre[:12]}` "
+                    f"in `{inflight_p.relative_to(repo).as_posix()}`. "
+                    f"Next: pass `--pre-wave {inf_pre}` to restore safely without advancing or rewinding branch history."
                 )
+            marker_ref = _branch_ref_from_name(
+                str(inflight_data.get("orig_branch", "")),
+                str(inflight_data.get("orig_branch_ref", "")),
+            )
+            if marker_ref:
+                if reattach_ref and reattach_ref != marker_ref:
+                    raise RuntimeError(
+                        f"conflicting interrupted inflight branches `{reattach_ref}` vs `{marker_ref}`. "
+                        "Next: inspect `.work/integrator/*-inflight.json` before rollback."
+                    )
+                reattach_ref = marker_ref
+    if reattach_ref and cur_ref and cur_ref != reattach_ref:
+        if force_detach_on_mismatch:
+            # A rogue gate command switched HEAD to another branch during detached wave -> detach safely first.
+            _clear_hidden_index_flags(repo)
+            det_rec = run_git(repo, ["checkout", "--detach", "-f", pre_sha])
+            if det_rec.returncode != 0:
+                raise RuntimeError(
+                    f"failed to detach from hijacked branch `{cur_ref}` during rollback: {det_rec.stderr.strip()}"
+                )
+        else:
+            raise RuntimeError(
+                f"active branch `{_current_branch_name(repo)}` does not match interrupted wave branch "
+                f"`{reattach_ref[len('refs/heads/'):]}`. "
+                f"Next: switch back or run `git checkout --detach {pre_sha[:12]}` before rollback."
+            )
+    elif not reattach_ref and cur_ref and force_detach_on_mismatch:
+        # Wave started detached, but a rogue gate command attached HEAD to a branch -> return to detached.
+        _clear_hidden_index_flags(repo)
+        det_rec = run_git(repo, ["checkout", "--detach", "-f", pre_sha])
+        if det_rec.returncode != 0:
+            raise RuntimeError(
+                f"failed to restore detached HEAD from `{cur_ref}` during rollback: {det_rec.stderr.strip()}"
+            )
 
-    # Clear skip-worktree / assume-unchanged bits BEFORE reset so git reset --hard overwrites tampered disk files.
+    # Clear hidden index bits & reset/clean BEFORE re-attaching branch so `--skip-worktree` cannot deadlock.
     _clear_hidden_index_flags(repo)
 
     # Check SQUASH_MSG before reset (modern git reset --hard may remove it automatically) and
@@ -691,6 +923,23 @@ def rollback_wave(
     if clean_proc.returncode != 0:
         raise RuntimeError(f"git clean -ffd -e /.work/ failed: {clean_proc.stderr.strip()}")
 
+    if reattach_ref and not _current_branch_ref(repo):
+        _reattach_branch_if_needed(
+            repo,
+            reattach_ref[len("refs/heads/") :],
+            orig_branch_ref=reattach_ref,
+            restore_sha=pre_sha,
+        )
+        head_after = run_git(repo, ["rev-parse", "HEAD"])
+        if head_after.returncode == 0 and head_after.stdout.strip() != pre_sha:
+            if not preserve_concurrent_branch:
+                rst2 = run_git(repo, ["reset", "--hard", pre_sha])
+                if rst2.returncode != 0:
+                    raise RuntimeError(
+                        f"git reset --hard {pre_sha[:12]} failed after re-attaching `{reattach_ref}`: "
+                        f"{rst2.stderr.strip()}"
+                    )
+
     dirty = get_dirty_paths(repo, ignore_work_dir=True)
     if dirty:
         raise RuntimeError(
@@ -698,8 +947,10 @@ def rollback_wave(
             "Next: inspect locked/permission-denied files manually."
         )
 
-    inflight_p.unlink(missing_ok=True)
-    if prune_pending_refs:
+    for inflight_p, _ in _inflight_marker_paths(repo):
+        inflight_p.unlink(missing_ok=True)
+    should_prune = (not has_preflight_only) if prune_pending_refs is None else bool(prune_pending_refs)
+    if should_prune:
         _prune_pending_red_refs_for_pre_wave(repo, pre_sha)
 
     result: dict = {
@@ -805,10 +1056,15 @@ def load_manifest(manifest_path: Path) -> tuple[list[dict], dict]:
             )
         parsed.append({"worker": worker, "commit": commit, "allow": [a.strip() for a in allow]})
 
+    raw_collect_all = data.get("collect_all_lint")
+    if raw_collect_all is not None and not isinstance(raw_collect_all, bool):
+        raise RuntimeError("manifest `collect_all_lint` must be a boolean (`true` or `false`).")
+
     cfg = {
         "lint_cmds": _parse_manifest_cmd_list(data.get("lint_cmds"), "lint_cmds"),
         "test_cmds": _parse_manifest_cmd_list(data.get("test_cmds"), "test_cmds"),
         "env": _parse_manifest_env(data.get("env")),
+        "collect_all_lint": raw_collect_all,
     }
     return parsed, cfg
 
@@ -979,17 +1235,15 @@ def _apply_shards_squash(work_repo: Path, resolved_shards: list[dict]) -> tuple[
                 "conflict_files": cfiles,
                 "stderr": (m_proc.stderr or m_proc.stdout).strip()[:300],
             }
-        # Skip empty squash (already applied); otherwise commit wip cleanly
+        # Skip empty squash (already applied); otherwise commit throwaway wip without hooks or GPG signing
         st = run_git(work_repo, ["diff", "--cached", "--quiet"])
         if st.returncode != 0:
-            c_proc = run_git(work_repo, ["commit", "--no-verify", "-m", f"wip: {worker}"])
+            c_proc = run_git(work_repo, ["commit", "--no-verify", "--no-gpg-sign", "-m", f"wip: {worker}"])
             if c_proc.returncode != 0:
-                return False, {
-                    "worker": worker,
-                    "commit": sha[:12],
-                    "conflict_files": [],
-                    "stderr": c_proc.stderr.strip()[:300],
-                }
+                raise RuntimeError(
+                    f"failed to create temporary wip commit for `{worker}` ({sha[:12]}): "
+                    f"{(c_proc.stderr or c_proc.stdout).strip()[:300]}"
+                )
     return True, None
 
 
@@ -1072,6 +1326,7 @@ def _run_cmd_sequence(
     *,
     expect_nonzero: bool = False,
     env_overrides: dict[str, str | None] | None = None,
+    continue_on_fail: bool = False,
 ) -> tuple[bool, list[dict], str]:
     checks: list[dict] = []
     log_chunks: list[str] = []
@@ -1100,8 +1355,26 @@ def _run_cmd_sequence(
         )
         if not passed:
             all_ok = False
-            break
+            if not continue_on_fail:
+                break
     return all_ok, checks, "\n".join(log_chunks)
+
+
+def _check_blocked_inflight(repo: Path, action: str, wave: str) -> dict | None:
+    for inflight_p, marker_label in _inflight_marker_paths(repo):
+        if inflight_p.is_file():
+            inf = _read_json_dict(inflight_p)
+            pre_hint = str(inf.get("pre_wave", "<PRE_WAVE>"))
+            return {
+                "action": action,
+                "wave": wave,
+                "status": "BLOCKED",
+                "reason": (
+                    f"interrupted {marker_label} left `{inflight_p.relative_to(repo).as_posix()}`; "
+                    f"run `rollback-wave --pre-wave {pre_hint}` before running `{action}`"
+                ),
+            }
+    return None
 
 
 def merge_wave(
@@ -1116,6 +1389,7 @@ def merge_wave(
     message: str,
     confirm_token: str,
     timeout_sec: int,
+    collect_all_lint: bool = False,
 ) -> tuple[int, dict]:
     if wave not in {"skeleton", "red", "green"}:
         raise RuntimeError(f"invalid --wave '{wave}'. Next: use skeleton, red, or green.")
@@ -1134,6 +1408,7 @@ def merge_wave(
     eff_lint_cmds: list[str | list[str]] = manifest_cfg["lint_cmds"] or list(lint_cmds)
     eff_test_cmds: list[str | list[str]] = manifest_cfg["test_cmds"] or list(test_cmds)
     eff_env: dict[str, str | None] = manifest_cfg["env"]
+    eff_collect_all_lint = bool(collect_all_lint) or bool(manifest_cfg["collect_all_lint"])
 
     if wave == "red" and not confirm_token and not eff_test_cmds:
         raise RuntimeError(
@@ -1144,22 +1419,10 @@ def merge_wave(
     # Pre-validate all argv executables & env overrides BEFORE touching git worktree/HEAD.
     _preflight_command_specs(repo, [*eff_lint_cmds, *eff_test_cmds], eff_env)
 
+    blocked = _check_blocked_inflight(repo, "merge-wave", wave)
+    if blocked is not None:
+        return 2, blocked
     inflight_p = _red_inflight_path(repo)
-    if inflight_p.is_file():
-        try:
-            inf = json.loads(inflight_p.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            inf = {}
-        pre_hint = str(inf.get("pre_wave", "<PRE_WAVE>"))
-        return 2, {
-            "action": "merge-wave",
-            "wave": wave,
-            "status": "BLOCKED",
-            "reason": (
-                f"interrupted RED_WAVE left `{inflight_p.relative_to(repo).as_posix()}`; "
-                f"run `rollback-wave --pre-wave {pre_hint}` before merging"
-            ),
-        }
 
     dirty = get_dirty_paths(repo, ignore_work_dir=True)
     if dirty:
@@ -1208,6 +1471,9 @@ def merge_wave(
             [(s["worker"], s["commit"], s["allow"]) for s in resolved_shards]
         )
         locks_hash = _stable_hash(sorted(all_lock_refs))
+        lint_hash = _stable_hash(eff_lint_cmds)
+        test_hash = _stable_hash(eff_test_cmds)
+        env_hash = _stable_hash(eff_env)
         cmds_hash = _stable_hash({"lint": eff_lint_cmds, "test": eff_test_cmds, "env": eff_env})
 
         if confirm_token:
@@ -1242,19 +1508,42 @@ def merge_wave(
             tree_chk = run_git(repo, ["cat-file", "-t", expected_tree_oid])
             tree_valid = tree_chk.returncode == 0 and tree_chk.stdout.strip() == "tree"
             cur_branch = _current_branch_name(repo)
-            branch_ok = (
-                not receipt.get("orig_branch")
-                or receipt.get("orig_branch") == cur_branch
-            )
-            # If Run 1 loaded commands from manifest.json, Step 2 must keep the same manifest commands;
-            # if Run 1 used CLI flags, Step 2 may omit CLI flags per integrator.md Step 2 contract.
-            cmds_from_manifest_r1 = bool(receipt.get("cmds_from_manifest"))
-            has_cmds_r2 = bool(eff_lint_cmds or eff_test_cmds or eff_env)
-            cmds_ok_step2 = (
-                (receipt.get("cmds_hash") == cmds_hash)
-                if (cmds_from_manifest_r1 or has_cmds_r2)
-                else True
-            )
+            cur_branch_ref = _current_branch_ref(repo)
+            rec_branch_ref = str(receipt.get("orig_branch_ref", "")).strip()
+            if rec_branch_ref:
+                branch_ok = rec_branch_ref == cur_branch_ref
+            else:
+                branch_ok = not receipt.get("orig_branch") or receipt.get("orig_branch") == cur_branch
+            expected_pending_ref = _red_pending_ref(expected_tree_oid)
+            rec_pending_ref = str(receipt.get("pending_ref", "")).strip()
+            pending_ref_ok = (not rec_pending_ref) or (rec_pending_ref == expected_pending_ref)
+            # Validate per-source bindings (supports mixing manifest test_cmds + CLI --lint-cmd in Run 1,
+            # while still allowing Step 2 to omit CLI flags per integrator.md Step 2 contract).
+            if "lint_hash" in receipt and "test_hash" in receipt and "env_hash" in receipt:
+                lint_ok_step2 = (
+                    (receipt.get("lint_hash") == lint_hash)
+                    if (bool(receipt.get("lint_from_manifest")) or bool(eff_lint_cmds))
+                    else True
+                )
+                test_ok_step2 = (
+                    (receipt.get("test_hash") == test_hash)
+                    if (bool(receipt.get("test_from_manifest")) or bool(eff_test_cmds))
+                    else True
+                )
+                env_ok_step2 = (
+                    (receipt.get("env_hash") == env_hash)
+                    if (bool(receipt.get("env_from_manifest")) or bool(eff_env))
+                    else True
+                )
+                cmds_ok_step2 = lint_ok_step2 and test_ok_step2 and env_ok_step2
+            else:
+                cmds_from_manifest_r1 = bool(receipt.get("cmds_from_manifest"))
+                has_cmds_r2 = bool(eff_lint_cmds or eff_test_cmds or eff_env)
+                cmds_ok_step2 = (
+                    (receipt.get("cmds_hash") == cmds_hash)
+                    if (cmds_from_manifest_r1 or has_cmds_r2)
+                    else True
+                )
             if (
                 receipt.get("token") != confirm_token.strip()
                 or receipt.get("pre_wave") != pre_sha
@@ -1262,6 +1551,7 @@ def merge_wave(
                 or receipt.get("manifest_hash") != manifest_hash
                 or receipt.get("locks_hash") != locks_hash
                 or not branch_ok
+                or not pending_ref_ok
                 or not cmds_ok_step2
                 or not tree_valid
                 or not log_valid
@@ -1277,18 +1567,61 @@ def merge_wave(
                     ),
                 }
 
-            # Token & bindings verified -> atomically create single non-merge <red_sha> on main branch
-            ct_proc = run_git(repo, ["commit-tree", expected_tree_oid, "-p", pre_sha, "-m", commit_msg])
-            if ct_proc.returncode != 0:
-                raise RuntimeError(f"git commit-tree failed: {ct_proc.stderr.strip()}")
-            red_sha = ct_proc.stdout.strip()
-            rst = run_git(repo, ["reset", "--hard", red_sha])
-            if rst.returncode != 0:
-                rollback_wave(repo, pre_sha)
-                raise RuntimeError(f"git reset --hard {red_sha[:12]} failed: {rst.stderr.strip()}")
-            pending_ref = str(receipt.get("pending_ref", "")).strip() or _red_pending_ref(expected_tree_oid)
-            run_git(repo, ["update-ref", "-d", pending_ref])
-            receipt_p.unlink(missing_ok=True)
+            # Token & bindings verified -> acquire O_EXCL sentinel, atomically create single non-merge <red_sha>,
+            # and CAS-advance branch ref so concurrent commits are never overwritten.
+            if not _acquire_inflight_marker(
+                inflight_p,
+                {
+                    "wave": "red-confirm",
+                    "pre_wave": pre_sha,
+                    "orig_branch": cur_branch,
+                    "orig_branch_ref": cur_branch_ref,
+                    "pid": os.getpid(),
+                },
+            ):
+                return 2, {
+                    "action": "merge-wave",
+                    "wave": "red",
+                    "status": "BLOCKED",
+                    "reason": (
+                        f"concurrent or interrupted RED_WAVE already holds `{inflight_p.relative_to(repo).as_posix()}`; "
+                        "wait for completion or run `rollback-wave`"
+                    ),
+                }
+            try:
+                ct_proc = run_git(
+                    repo,
+                    ["-c", "commit.gpgsign=false", "commit-tree", expected_tree_oid, "-p", pre_sha, "-m", commit_msg],
+                )
+                if ct_proc.returncode != 0:
+                    raise RuntimeError(f"git commit-tree failed: {ct_proc.stderr.strip()}")
+                red_sha = ct_proc.stdout.strip()
+                if cur_branch_ref:
+                    upd = run_git(repo, ["update-ref", cur_branch_ref, red_sha, pre_sha])
+                    if upd.returncode != 0:
+                        raise RuntimeError(
+                            f"git update-ref {cur_branch_ref} {red_sha[:12]} {pre_sha[:12]} failed: {upd.stderr.strip()}"
+                        )
+                    rst = run_git(repo, ["reset", "--hard", red_sha])
+                    if rst.returncode != 0:
+                        run_git(repo, ["update-ref", cur_branch_ref, pre_sha, red_sha])
+                        run_git(repo, ["reset", "--hard", pre_sha])
+                        raise RuntimeError(f"git reset --hard {red_sha[:12]} failed: {rst.stderr.strip()}")
+                else:
+                    cur_head_now = run_git(repo, ["rev-parse", "HEAD"])
+                    if cur_head_now.returncode != 0 or cur_head_now.stdout.strip() != pre_sha:
+                        raise RuntimeError(
+                            f"detached HEAD moved concurrently from `{pre_sha[:12]}`; aborting RED_WAVE commit"
+                        )
+                    rst = run_git(repo, ["reset", "--hard", red_sha])
+                    if rst.returncode != 0:
+                        run_git(repo, ["reset", "--hard", pre_sha])
+                        raise RuntimeError(f"git reset --hard {red_sha[:12]} failed: {rst.stderr.strip()}")
+                # Always delete ONLY the deterministically derived pending ref (never trust receipt["pending_ref"]).
+                run_git(repo, ["update-ref", "-d", expected_pending_ref])
+                receipt_p.unlink(missing_ok=True)
+            finally:
+                inflight_p.unlink(missing_ok=True)
             return 0, {
                 "action": "merge-wave",
                 "wave": "red",
@@ -1302,19 +1635,26 @@ def merge_wave(
         # RED WAVE Run 1: detach HEAD so branch ref NEVER moves, run checks in-place (preserving
         # .gitignore'd .venv/node_modules/web/dist/target), pin tree_oid ref, then always roll back.
         orig_branch = _current_branch_name(repo)
-        inflight_p.parent.mkdir(parents=True, exist_ok=True)
-        inflight_p.write_text(
-            json.dumps(
-                {
-                    "wave": "red",
-                    "pre_wave": pre_sha,
-                    "orig_branch": orig_branch,
-                    "pid": os.getpid(),
-                },
-                indent=2,
-            ),
-            encoding="utf-8",
-        )
+        orig_branch_ref = _current_branch_ref(repo)
+        if not _acquire_inflight_marker(
+            inflight_p,
+            {
+                "wave": "red",
+                "pre_wave": pre_sha,
+                "orig_branch": orig_branch,
+                "orig_branch_ref": orig_branch_ref,
+                "pid": os.getpid(),
+            },
+        ):
+            return 2, {
+                "action": "merge-wave",
+                "wave": "red",
+                "status": "BLOCKED",
+                "reason": (
+                    f"concurrent or interrupted RED_WAVE already holds `{inflight_p.relative_to(repo).as_posix()}`; "
+                    "wait for completion or run `rollback-wave`"
+                ),
+            }
         try:
             det = run_git(repo, ["checkout", "--detach", pre_sha])
             if det.returncode != 0:
@@ -1354,11 +1694,31 @@ def merge_wave(
                     "reason": f"red wave produced zero net diff against {pre_sha[:12]} (EMPTY_WAVE)",
                 }
 
+            pre_cmd_head = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
+            pre_heads = _snapshot_head_refs(repo)
+
             lint_ok, lint_checks, lint_log = _run_cmd_sequence(
-                repo, eff_lint_cmds, timeout_sec, expect_nonzero=False, env_overrides=eff_env
+                repo,
+                eff_lint_cmds,
+                timeout_sec,
+                expect_nonzero=False,
+                env_overrides=eff_env,
+                continue_on_fail=eff_collect_all_lint,
             )
             if not lint_ok:
                 log_path = _write_log(repo, "red-lint", lint_log)
+                drifted_sha = _check_branch_drift(repo, orig_branch_ref, pre_sha)
+                if drifted_sha:
+                    return _branch_drift_payload(
+                        action="merge-wave",
+                        wave="red",
+                        pre_sha=pre_sha,
+                        orig_branch=orig_branch,
+                        orig_branch_ref=orig_branch_ref,
+                        drifted_sha=drifted_sha,
+                        checks=lint_checks,
+                        log_path=log_path,
+                    )
                 return 2, {
                     "action": "merge-wave",
                     "wave": "red",
@@ -1373,6 +1733,25 @@ def merge_wave(
             )
             full_log = f"{lint_log}\n{test_log}".strip()
             log_path = _write_log(repo, "red-verify", full_log)
+            drifted_sha, integrity_issues = _check_post_cmd_integrity(
+                repo,
+                pre_sha=pre_sha,
+                pre_cmd_head=pre_cmd_head,
+                pre_cmd_tree=tree_oid,
+                orig_branch_ref=orig_branch_ref,
+                pre_heads=pre_heads,
+            )
+            if drifted_sha:
+                return _branch_drift_payload(
+                    action="merge-wave",
+                    wave="red",
+                    pre_sha=pre_sha,
+                    orig_branch=orig_branch,
+                    orig_branch_ref=orig_branch_ref,
+                    drifted_sha=drifted_sha,
+                    checks=[*lint_checks, *test_checks],
+                    log_path=log_path,
+                )
             if not test_ok:
                 any_spawn_fail = any(c.get("spawn_failed") for c in test_checks)
                 reason = (
@@ -1389,10 +1768,40 @@ def merge_wave(
                     "checks": [*lint_checks, *test_checks],
                     "log_path": str(log_path),
                 }
+            if integrity_issues:
+                return 2, {
+                    "action": "merge-wave",
+                    "wave": "red",
+                    "status": "BOUNCE",
+                    "pre_wave": pre_sha[:12],
+                    "reason": (
+                        "red wave gate commands mutated git HEAD, refs, or tree "
+                        f"({'; '.join(integrity_issues)}; forbidden)"
+                    ),
+                    "checks": [*lint_checks, *test_checks],
+                    "log_path": str(log_path),
+                }
+            red_tracked_dirty = get_dirty_paths(repo, ignore_work_dir=True, tracked_only=True)
+            if red_tracked_dirty:
+                return 2, {
+                    "action": "merge-wave",
+                    "wave": "red",
+                    "status": "BOUNCE",
+                    "pre_wave": pre_sha[:12],
+                    "reason": (
+                        f"red wave gate commands mutated tracked files or index ({red_tracked_dirty[0]}); "
+                        "rolled back cleanly"
+                    ),
+                    "checks": [*lint_checks, *test_checks],
+                    "log_path": str(log_path),
+                }
 
             # Pin a single-parent anchor commit directly under `pre_sha` so multi-shard waves
             # are always discoverable and prunable by `_prune_pending_red_refs_for_pre_wave`.
-            pin_ct = run_git(repo, ["commit-tree", tree_oid, "-p", pre_sha, "-m", "kratos-red-pending"])
+            pin_ct = run_git(
+                repo,
+                ["-c", "commit.gpgsign=false", "commit-tree", tree_oid, "-p", pre_sha, "-m", "kratos-red-pending"],
+            )
             if pin_ct.returncode != 0:
                 raise RuntimeError(f"failed to create pending red anchor commit: {pin_ct.stderr.strip()}")
             pending_ref = _red_pending_ref(tree_oid)
@@ -1408,6 +1817,7 @@ def merge_wave(
                     {
                         "pre_wave": pre_sha,
                         "orig_branch": orig_branch,
+                        "orig_branch_ref": orig_branch_ref,
                         "tree_oid": tree_oid,
                         "log_hash": log_hash,
                         "log_path": str(log_path),
@@ -1415,6 +1825,12 @@ def merge_wave(
                         "manifest_hash": manifest_hash,
                         "locks_hash": locks_hash,
                         "cmds_hash": cmds_hash,
+                        "lint_hash": lint_hash,
+                        "test_hash": test_hash,
+                        "env_hash": env_hash,
+                        "lint_from_manifest": bool(manifest_cfg["lint_cmds"]),
+                        "test_from_manifest": bool(manifest_cfg["test_cmds"]),
+                        "env_from_manifest": bool(manifest_cfg["env"]),
                         "cmds_from_manifest": bool(
                             manifest_cfg["lint_cmds"] or manifest_cfg["test_cmds"] or manifest_cfg["env"]
                         ),
@@ -1441,15 +1857,50 @@ def merge_wave(
         finally:
             # Never prune pending refs on a failed retry (preserves an earlier valid in-flight token);
             # stale pending refs are pruned on successful Run 1 replacement, explicit rollback-wave, or next wave commit.
-            rollback_wave(repo, pre_sha, prune_pending_refs=False)
+            rollback_wave(
+                repo,
+                pre_sha,
+                orig_branch=orig_branch,
+                orig_branch_ref=orig_branch_ref,
+                prune_pending_refs=False,
+                force_detach_on_mismatch=True,
+                preserve_concurrent_branch=True,
+                trust_caller_state=True,
+            )
 
-    # SKELETON & GREEN WAVES: single-lane merge on inherit worktree (reuses incremental build cache),
-    # wrapped in try/except so any unexpected exception rolls back cleanly without leaving `wip:` on branch.
+    # SKELETON & GREEN WAVES: detached-HEAD trial + atomic O_EXCL wave-inflight.json sentinel so SIGKILL/OOM
+    # can NEVER pollute the active branch with `wip:` commits, and gate commands cannot sneak commits/branches.
+    orig_branch = _current_branch_name(repo)
+    orig_branch_ref = _current_branch_ref(repo)
+    wave_inflight_p = _wave_inflight_path(repo)
+    if not _acquire_inflight_marker(
+        wave_inflight_p,
+        {
+            "action": "merge-wave",
+            "wave": wave,
+            "pre_wave": pre_sha,
+            "orig_branch": orig_branch,
+            "orig_branch_ref": orig_branch_ref,
+            "pid": os.getpid(),
+        },
+    ):
+        return 2, {
+            "action": "merge-wave",
+            "wave": wave,
+            "status": "BLOCKED",
+            "reason": (
+                f"concurrent or interrupted WAVE already holds `{wave_inflight_p.relative_to(repo).as_posix()}`; "
+                "wait for completion or run `rollback-wave`"
+            ),
+        }
     committed_final = False
     try:
+        det = run_git(repo, ["checkout", "--detach", pre_sha])
+        if det.returncode != 0:
+            raise RuntimeError(f"failed to detach HEAD for {wave} wave: {det.stderr.strip()}")
+
         ok_merge, conflict = _apply_shards_squash(repo, resolved_shards)
         if not ok_merge:
-            rollback_wave(repo, pre_sha)
             return 2, {
                 "action": "merge-wave",
                 "wave": wave,
@@ -1462,13 +1913,20 @@ def merge_wave(
             repo, pre_sha, resolved_shards, locked_files, extra_protected
         )
         if post_v:
-            rollback_wave(repo, pre_sha)
             return 2, {
                 "action": "merge-wave",
                 "wave": wave,
                 "status": "BOUNCE",
                 "pre_wave": pre_sha[:12],
                 "violations": post_v,
+            }
+        if not wave_changed:
+            return 2, {
+                "action": "merge-wave",
+                "wave": wave,
+                "status": "BOUNCE",
+                "pre_wave": pre_sha[:12],
+                "reason": f"{wave} wave produced zero net diff against {pre_sha[:12]} (EMPTY_WAVE)",
             }
 
         pre_wave_locked_notices: list[dict] = []
@@ -1489,6 +1947,8 @@ def merge_wave(
                 no_hints=True,
                 no_fail=False,
                 locks_from_plan=locks_from_plan,
+                ignore_inflight_markers={"wave-inflight.json"},
+                ignore_work_untracked=True,
             )
             if scope_rep["red_flags"]:
                 blocking_flags: list[dict] = []
@@ -1507,7 +1967,6 @@ def merge_wave(
                             continue
                     blocking_flags.append(rf)
                 if blocking_flags:
-                    rollback_wave(repo, pre_sha)
                     return 2, {
                         "action": "merge-wave",
                         "wave": "green",
@@ -1517,26 +1976,89 @@ def merge_wave(
                         "red_flags": blocking_flags,
                     }
 
-        all_cmds: list[str | list[str]] = [*eff_lint_cmds, *eff_test_cmds]
-        cmds_ok, checks, cmd_log = _run_cmd_sequence(
-            repo, all_cmds, timeout_sec, expect_nonzero=False, env_overrides=eff_env
+        pre_cmd_head = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
+        pre_cmd_tree_proc = run_git(repo, ["rev-parse", "HEAD^{tree}"])
+        if pre_cmd_tree_proc.returncode != 0:
+            raise RuntimeError(f"failed to read merged tree OID: {pre_cmd_tree_proc.stderr.strip()}")
+        pre_cmd_tree = pre_cmd_tree_proc.stdout.strip()
+        pre_heads = _snapshot_head_refs(repo)
+
+        lint_ok, lint_checks, lint_log = _run_cmd_sequence(
+            repo,
+            eff_lint_cmds,
+            timeout_sec,
+            expect_nonzero=False,
+            env_overrides=eff_env,
+            continue_on_fail=eff_collect_all_lint,
         )
-        log_path = _write_log(repo, wave, cmd_log) if all_cmds else None
+        if lint_ok:
+            test_ok, test_checks, test_log = _run_cmd_sequence(
+                repo,
+                eff_test_cmds,
+                timeout_sec,
+                expect_nonzero=False,
+                env_overrides=eff_env,
+                continue_on_fail=False,
+            )
+        else:
+            test_ok, test_checks, test_log = False, [], ""
+        cmds_ok = lint_ok and (test_ok if eff_test_cmds else True)
+        checks = [*lint_checks, *test_checks]
+        cmd_log = "\n".join(c for c in (lint_log, test_log) if c)
+        log_path = _write_log(repo, wave, cmd_log) if (eff_lint_cmds or eff_test_cmds) else None
+
+        drifted_sha, integrity_issues = _check_post_cmd_integrity(
+            repo,
+            pre_sha=pre_sha,
+            pre_cmd_head=pre_cmd_head,
+            pre_cmd_tree=pre_cmd_tree,
+            orig_branch_ref=orig_branch_ref,
+            pre_heads=pre_heads,
+        )
+        if drifted_sha:
+            return _branch_drift_payload(
+                action="merge-wave",
+                wave=wave,
+                pre_sha=pre_sha,
+                orig_branch=orig_branch,
+                orig_branch_ref=orig_branch_ref,
+                drifted_sha=drifted_sha,
+                checks=checks,
+                log_path=log_path,
+            )
+
         if not cmds_ok:
-            rollback_wave(repo, pre_sha)
+            reason = (
+                f"{wave} wave lint gate failed (skipped {len(eff_test_cmds)} test command(s); rolled back cleanly to {pre_sha[:12]})"
+                if (not lint_ok and eff_test_cmds)
+                else f"{wave} wave gate command failed (rolled back cleanly to {pre_sha[:12]})"
+            )
             return 2, {
                 "action": "merge-wave",
                 "wave": wave,
                 "status": "BOUNCE",
                 "pre_wave": pre_sha[:12],
-                "reason": f"{wave} wave gate command failed (rolled back cleanly to {pre_sha[:12]})",
+                "reason": reason,
+                "checks": checks,
+                "log_path": str(log_path) if log_path else None,
+            }
+
+        if integrity_issues:
+            return 2, {
+                "action": "merge-wave",
+                "wave": wave,
+                "status": "BOUNCE",
+                "pre_wave": pre_sha[:12],
+                "reason": (
+                    "gate commands mutated HEAD, git refs, or committed tree during wave verification "
+                    f"({'; '.join(integrity_issues)}; forbidden; rolled back cleanly to {pre_sha[:12]})"
+                ),
                 "checks": checks,
                 "log_path": str(log_path) if log_path else None,
             }
 
         post_dirty = get_dirty_paths(repo, ignore_work_dir=True)
         if post_dirty:
-            rollback_wave(repo, pre_sha)
             return 2, {
                 "action": "merge-wave",
                 "wave": wave,
@@ -1546,33 +2068,44 @@ def merge_wave(
                 "log_path": str(log_path) if log_path else None,
             }
 
-        soft = run_git(repo, ["reset", "--soft", pre_sha])
-        if soft.returncode != 0:
-            rollback_wave(repo, pre_sha)
-            raise RuntimeError(f"git reset --soft {pre_sha[:12]} failed: {soft.stderr.strip()}")
-        if run_git(repo, ["diff", "--cached", "--quiet"]).returncode == 0:
-            rollback_wave(repo, pre_sha)
-            return 2, {
-                "action": "merge-wave",
-                "wave": wave,
-                "status": "BOUNCE",
-                "pre_wave": pre_sha[:12],
-                "reason": f"{wave} wave produced zero net diff against {pre_sha[:12]} (EMPTY_WAVE)",
-            }
-        fin = run_git(repo, ["commit", "-m", commit_msg])
-        if fin.returncode != 0:
-            rollback_wave(repo, pre_sha)
-            raise RuntimeError(f"final wave commit failed: {fin.stderr.strip()}")
-        committed_final = True
-        final_sha = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
-        _prune_pending_red_refs_for_pre_wave(repo, pre_sha)
-    except BaseException:
-        if not committed_final:
+        # Atomically create single non-merge commit from audited pre_cmd_tree and CAS-advance branch ref.
+        ct_proc = run_git(
+            repo,
+            ["-c", "commit.gpgsign=false", "commit-tree", pre_cmd_tree, "-p", pre_sha, "-m", commit_msg],
+        )
+        if ct_proc.returncode != 0:
+            raise RuntimeError(f"git commit-tree failed: {ct_proc.stderr.strip()}")
+        final_sha = ct_proc.stdout.strip()
+        if orig_branch_ref:
+            upd = run_git(repo, ["update-ref", orig_branch_ref, final_sha, pre_sha])
+            if upd.returncode != 0:
+                raise RuntimeError(
+                    f"git update-ref {orig_branch_ref} {final_sha[:12]} {pre_sha[:12]} failed: {upd.stderr.strip()}"
+                )
             try:
-                rollback_wave(repo, pre_sha)
-            except Exception:  # noqa: BLE001
-                pass
-        raise
+                _reattach_branch_if_needed(repo, orig_branch, orig_branch_ref=orig_branch_ref)
+            except BaseException:
+                run_git(repo, ["update-ref", orig_branch_ref, pre_sha, final_sha])
+                raise
+        else:
+            rst = run_git(repo, ["reset", "--hard", final_sha])
+            if rst.returncode != 0:
+                raise RuntimeError(f"git reset --hard {final_sha[:12]} failed: {rst.stderr.strip()}")
+        committed_final = True
+        wave_inflight_p.unlink(missing_ok=True)
+        _prune_pending_red_refs_for_pre_wave(repo, pre_sha)
+    finally:
+        if not committed_final:
+            rollback_wave(
+                repo,
+                pre_sha,
+                orig_branch=orig_branch,
+                orig_branch_ref=orig_branch_ref,
+                prune_pending_refs=False,
+                force_detach_on_mismatch=True,
+                preserve_concurrent_branch=True,
+                trust_caller_state=True,
+            )
 
     res: dict = {
         "action": "merge-wave",
@@ -1589,11 +2122,367 @@ def merge_wave(
     return 0, res
 
 
+def preflight_wave(
+    repo: Path,
+    *,
+    wave: str,
+    manifest_path: Path,
+    lint_cmds: list[str],
+    test_cmds: list[str],
+    locked_from: list[str],
+    locks_from_plan: list[str],
+    timeout_sec: int,
+    collect_all_lint: bool = False,
+) -> tuple[int, dict]:
+    """Non-committing detached-HEAD preflight for 1..K arrived shards on warm inherit cache."""
+    if wave not in {"skeleton", "red", "green"}:
+        raise RuntimeError(f"invalid --wave '{wave}'. Next: use skeleton, red, or green.")
+
+    shards, manifest_cfg = load_manifest(manifest_path)
+    if lint_cmds and manifest_cfg["lint_cmds"]:
+        raise RuntimeError(
+            "cannot combine CLI --lint-cmd with manifest `lint_cmds`. "
+            "Next: put lint commands in one place only (manifest `lint_cmds` preferred on Windows)."
+        )
+    if test_cmds and manifest_cfg["test_cmds"]:
+        raise RuntimeError(
+            "cannot combine CLI --test-cmd with manifest `test_cmds`. "
+            "Next: put test commands in one place only (manifest `test_cmds` preferred on Windows)."
+        )
+    eff_lint_cmds: list[str | list[str]] = manifest_cfg["lint_cmds"] or list(lint_cmds)
+    eff_test_cmds: list[str | list[str]] = manifest_cfg["test_cmds"] or list(test_cmds)
+    eff_env: dict[str, str | None] = manifest_cfg["env"]
+    eff_collect_all = (
+        True
+        if collect_all_lint
+        else (True if manifest_cfg["collect_all_lint"] is None else bool(manifest_cfg["collect_all_lint"]))
+    )
+
+    _preflight_command_specs(repo, [*eff_lint_cmds, *eff_test_cmds], eff_env)
+
+    blocked = _check_blocked_inflight(repo, "preflight", wave)
+    if blocked is not None:
+        return 2, blocked
+
+    dirty = get_dirty_paths(repo, ignore_work_dir=True)
+    if dirty:
+        return 2, {
+            "action": "preflight",
+            "wave": wave,
+            "status": "BLOCKED",
+            "reason": f"worktree is dirty ({len(dirty)} uncommitted item(s), e.g. {dirty[0]})",
+        }
+
+    head_proc = run_git(repo, ["rev-parse", "--verify", "HEAD^{commit}"])
+    if head_proc.returncode != 0:
+        raise RuntimeError("HEAD is unborn. Next: create an initial commit first.")
+    pre_sha = head_proc.stdout.strip()
+
+    plan_lock_refs, extra_protected, plan_malformed = _load_plan_lock_refs(repo, locks_from_plan)
+    if plan_malformed:
+        return 2, {
+            "action": "preflight",
+            "wave": wave,
+            "status": "BOUNCE",
+            "pre_wave": pre_sha[:12],
+            "violations": plan_malformed,
+        }
+    all_lock_refs = list(dict.fromkeys([*locked_from, *plan_lock_refs]))
+    locked_files = collect_locked_files(repo, all_lock_refs, run_git) if all_lock_refs else set()
+
+    resolved_shards, violations = _preflight_shards(
+        repo, pre_sha, shards, locked_files, extra_protected
+    )
+    if violations:
+        return 2, {
+            "action": "preflight",
+            "wave": wave,
+            "status": "BOUNCE",
+            "pre_wave": pre_sha[:12],
+            "violations": violations,
+        }
+
+    orig_branch = _current_branch_name(repo)
+    orig_branch_ref = _current_branch_ref(repo)
+    inflight_p = _preflight_inflight_path(repo)
+    if not _acquire_inflight_marker(
+        inflight_p,
+        {
+            "action": "preflight",
+            "wave": wave,
+            "pre_wave": pre_sha,
+            "orig_branch": orig_branch,
+            "orig_branch_ref": orig_branch_ref,
+            "pid": os.getpid(),
+        },
+    ):
+        return 2, {
+            "action": "preflight",
+            "wave": wave,
+            "status": "BLOCKED",
+            "reason": (
+                f"concurrent or interrupted preflight already holds `{inflight_p.relative_to(repo).as_posix()}`; "
+                "wait for completion or run `rollback-wave`"
+            ),
+        }
+    try:
+        det = run_git(repo, ["checkout", "--detach", pre_sha])
+        if det.returncode != 0:
+            raise RuntimeError(f"failed to detach HEAD for preflight trial: {det.stderr.strip()}")
+
+        ok_merge, conflict = _apply_shards_squash(repo, resolved_shards)
+        if not ok_merge:
+            return 2, {
+                "action": "preflight",
+                "wave": wave,
+                "status": "CONFLICT",
+                "pre_wave": pre_sha[:12],
+                "conflict": conflict,
+            }
+
+        post_v, wave_changed = _post_merge_path_audit(
+            repo, pre_sha, resolved_shards, locked_files, extra_protected
+        )
+        if post_v:
+            return 2, {
+                "action": "preflight",
+                "wave": wave,
+                "status": "BOUNCE",
+                "pre_wave": pre_sha[:12],
+                "violations": post_v,
+            }
+        if not wave_changed:
+            return 2, {
+                "action": "preflight",
+                "wave": wave,
+                "status": "BOUNCE",
+                "pre_wave": pre_sha[:12],
+                "reason": f"preflight produced zero net diff against {pre_sha[:12]} (EMPTY_WAVE)",
+            }
+
+        pre_wave_locked_notices: list[dict] = []
+        if wave == "green" and (all_lock_refs or locks_from_plan):
+            cur_head = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
+            scope_rep = analyze_scope(
+                repo=repo,
+                base_sha=pre_sha,
+                head_sha=cur_head,
+                worktree=False,
+                test_globs=[],
+                ignore_globs=[],
+                interactive_matchers=[],
+                guard_matchers=[],
+                assert_matchers=[],
+                locked_from_refs=locked_from,
+                max_lines=0,
+                no_hints=True,
+                no_fail=False,
+                locks_from_plan=locks_from_plan,
+                ignore_inflight_markers={"preflight-inflight.json"},
+                ignore_work_untracked=True,
+            )
+            if scope_rep["red_flags"]:
+                blocking_flags: list[dict] = []
+                for rf in scope_rep["red_flags"]:
+                    rf_file = _norm_repo_path(str(rf.get("file", "")))
+                    rf_key = rf_file.lower() if os.name == "nt" else rf_file
+                    rf_lock = str(rf.get("locked_from", "")).strip()
+                    if rf.get("type") == "LOCKED_TEST_MODIFIED" and rf_file and rf_key not in wave_changed and rf_lock:
+                        pre_diff = run_git(
+                            repo,
+                            ["diff", "--raw", "--no-renames", rf_lock, pre_sha, "--", rf_file],
+                        )
+                        if pre_diff.returncode == 0 and pre_diff.stdout.strip():
+                            pre_wave_locked_notices.append(rf)
+                            continue
+                    blocking_flags.append(rf)
+                if blocking_flags:
+                    return 2, {
+                        "action": "preflight",
+                        "wave": wave,
+                        "status": "BOUNCE",
+                        "pre_wave": pre_sha[:12],
+                        "reason": "verify_scope flagged locked-test or protocol-gate violation during preflight",
+                        "red_flags": blocking_flags,
+                    }
+
+        pre_cmd_head = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
+        pre_cmd_tree = run_git(repo, ["rev-parse", "HEAD^{tree}"]).stdout.strip()
+        pre_heads = _snapshot_head_refs(repo)
+        shard_workers = [s["worker"] for s in resolved_shards]
+
+        lint_ok, lint_checks, lint_log = _run_cmd_sequence(
+            repo,
+            eff_lint_cmds,
+            timeout_sec,
+            expect_nonzero=False,
+            env_overrides=eff_env,
+            continue_on_fail=eff_collect_all,
+        )
+        if not lint_ok:
+            log_path = _write_log(repo, f"preflight-{wave}-lint", lint_log)
+            drifted_sha = _check_branch_drift(repo, orig_branch_ref, pre_sha)
+            if drifted_sha:
+                return _branch_drift_payload(
+                    action="preflight",
+                    wave=wave,
+                    pre_sha=pre_sha,
+                    orig_branch=orig_branch,
+                    orig_branch_ref=orig_branch_ref,
+                    drifted_sha=drifted_sha,
+                    checks=lint_checks,
+                    log_path=log_path,
+                    shards=shard_workers,
+                )
+            reason = (
+                f"preflight {wave} lint gate failed (skipped {len(eff_test_cmds)} test command(s); HEAD unchanged at {pre_sha[:12]})"
+                if eff_test_cmds
+                else f"preflight {wave} lint gate failed (HEAD unchanged at {pre_sha[:12]})"
+            )
+            return 2, {
+                "action": "preflight",
+                "wave": wave,
+                "status": "BOUNCE",
+                "pre_wave": pre_sha[:12],
+                "head_unchanged": pre_sha[:12],
+                "shards": shard_workers,
+                "reason": reason,
+                "checks": lint_checks,
+                "log_path": str(log_path),
+            }
+
+        test_ok = True
+        test_checks: list[dict] = []
+        test_log = ""
+        if eff_test_cmds:
+            expect_nz = wave == "red"
+            test_ok, test_checks, test_log = _run_cmd_sequence(
+                repo,
+                eff_test_cmds,
+                timeout_sec,
+                expect_nonzero=expect_nz,
+                env_overrides=eff_env,
+                continue_on_fail=eff_collect_all,
+            )
+
+        checks = [*lint_checks, *test_checks]
+        cmd_log = "\n".join(c for c in (lint_log, test_log) if c)
+        log_path = _write_log(repo, f"preflight-{wave}", cmd_log) if (eff_lint_cmds or eff_test_cmds) else None
+
+        drifted_sha, integrity_issues = _check_post_cmd_integrity(
+            repo,
+            pre_sha=pre_sha,
+            pre_cmd_head=pre_cmd_head,
+            pre_cmd_tree=pre_cmd_tree,
+            orig_branch_ref=orig_branch_ref,
+            pre_heads=pre_heads,
+        )
+        if drifted_sha:
+            return _branch_drift_payload(
+                action="preflight",
+                wave=wave,
+                pre_sha=pre_sha,
+                orig_branch=orig_branch,
+                orig_branch_ref=orig_branch_ref,
+                drifted_sha=drifted_sha,
+                checks=checks,
+                log_path=log_path,
+                shards=shard_workers,
+            )
+
+        if not test_ok:
+            if wave == "red":
+                any_spawn_fail = any(c.get("spawn_failed") for c in test_checks)
+                reason = (
+                    "preflight red test command failed to spawn (missing executable — NOT a valid red test)"
+                    if any_spawn_fail
+                    else "preflight red test exited 0 (unexpected green) or timed out"
+                )
+            else:
+                reason = f"preflight {wave} test command failed (HEAD unchanged at {pre_sha[:12]})"
+            return 2, {
+                "action": "preflight",
+                "wave": wave,
+                "status": "BOUNCE",
+                "pre_wave": pre_sha[:12],
+                "head_unchanged": pre_sha[:12],
+                "shards": shard_workers,
+                "reason": reason,
+                "checks": checks,
+                "log_path": str(log_path) if log_path else None,
+            }
+
+        if integrity_issues:
+            return 2, {
+                "action": "preflight",
+                "wave": wave,
+                "status": "BOUNCE",
+                "pre_wave": pre_sha[:12],
+                "head_unchanged": pre_sha[:12],
+                "shards": shard_workers,
+                "reason": (
+                    "preflight gate commands mutated HEAD, git refs, or committed tree "
+                    f"({'; '.join(integrity_issues)}; forbidden); rolled back cleanly"
+                ),
+                "checks": checks,
+                "log_path": str(log_path) if log_path else None,
+            }
+        post_dirty = get_dirty_paths(repo, ignore_work_dir=True, tracked_only=(wave == "red"))
+        if post_dirty:
+            dirty_kind = "mutated tracked files or index" if wave == "red" else "left dirty worktree"
+            return 2, {
+                "action": "preflight",
+                "wave": wave,
+                "status": "BOUNCE",
+                "pre_wave": pre_sha[:12],
+                "head_unchanged": pre_sha[:12],
+                "shards": shard_workers,
+                "reason": f"preflight gate commands {dirty_kind} ({post_dirty[0]}); rolled back cleanly",
+                "checks": checks,
+                "log_path": str(log_path) if log_path else None,
+            }
+
+        res: dict = {
+            "action": "preflight",
+            "wave": wave,
+            "status": "PREFLIGHT_PASS",
+            "pre_wave": pre_sha[:12],
+            "head_unchanged": pre_sha[:12],
+            "shards": shard_workers,
+            "checks": checks,
+            "log_path": str(log_path) if log_path else None,
+            "next": (
+                "Diagnostic only (HEAD unchanged, no commit created); "
+                "run `merge-wave` once all wave shards are ready."
+            ),
+        }
+        if pre_wave_locked_notices:
+            res["pre_wave_locked_notices"] = pre_wave_locked_notices
+        return 0, res
+    finally:
+        rollback_wave(
+            repo,
+            pre_sha,
+            orig_branch=orig_branch,
+            orig_branch_ref=orig_branch_ref,
+            prune_pending_refs=False,
+            force_detach_on_mismatch=True,
+            preserve_concurrent_branch=True,
+            trust_caller_state=True,
+        )
+
+
 def render_summary(data: dict) -> str:
     ctx = " ".join(p for p in (data.get("action", ""), data.get("wave", "")) if p)
     lines = [f"STATUS: {data['status']} ({ctx})" if ctx else f"STATUS: {data['status']}"]
     if data.get("pre_wave"):
         lines.append(f"PRE_WAVE: {data['pre_wave']}")
+    if data.get("branch_drifted_to"):
+        lines.append(f"BRANCH_DRIFTED_TO: {data['branch_drifted_to']} (preserved; inspect git diff!)")
+    if data.get("head_unchanged"):
+        lines.append(f"HEAD_UNCHANGED: {data['head_unchanged']} (diagnostic only; not committed)")
+    if data.get("shards"):
+        lines.append(f"SHARDS ({len(data['shards'])}): {', '.join(data['shards'][:8])}")
     if data.get("commit"):
         lines.append(f"COMMIT: {data['commit']}")
     if data.get("confirm_token"):
@@ -1675,13 +2564,42 @@ def main() -> int:
     pm.add_argument("--locks-from-plan", action="append", default=[], help="Read-only plan.md path for [red_lock] discovery")
     pm.add_argument("--message", default="", help="Final squashed commit message")
     pm.add_argument("--confirm-token", default="", help="Red-wave Run 2 token emitted by Run 1")
+    pm.add_argument(
+        "--collect-all-lint",
+        action="store_true",
+        help="Run all lint_cmds without stopping on first failure so multi-shard waves bounce all errors at once (still skips test_cmds and never commits on failure)",
+    )
     pm.add_argument("--timeout", type=int, default=300, help="Per-command timeout in seconds (default: 300)")
     pm.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
+
+    pf = sub.add_parser(
+        "preflight",
+        help="Non-committing detached-HEAD preflight for 1..K arrived shards on warm inherit cache (always rolls back)",
+    )
+    pf.add_argument("--repo", default=".", help="Path to git repository (default: .)")
+    pf.add_argument("--wave", default="green", choices=("skeleton", "red", "green"), help="Wave mode (default: green)")
+    pf.add_argument("--manifest", required=True, help="JSON manifest path with 1..K immutable shard commit SHAs")
+    pf.add_argument("--lint-cmd", action="append", default=[], help="Static/lint command (must exit 0; repeatable)")
+    pf.add_argument("--test-cmd", action="append", default=[], help="Scoped test command (green/skeleton=exit 0, red=exit != 0; repeatable)")
+    pf.add_argument("--locked-from", action="append", default=[], help="Existing red-lock commit SHA (repeatable)")
+    pf.add_argument("--locks-from-plan", action="append", default=[], help="Read-only plan.md path for [red_lock] discovery")
+    pf.add_argument(
+        "--collect-all-lint",
+        action="store_true",
+        help="Run all lint_cmds (and all test_cmds once lint passes) without stopping on first failure; default true in preflight unless manifest sets collect_all_lint=false",
+    )
+    pf.add_argument("--timeout", type=int, default=300, help="Per-command timeout in seconds (default: 300)")
+    pf.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
 
     pr = sub.add_parser("rollback-wave", help="Idempotently reset to <PRE_WAVE>, delete SQUASH_MSG, clean except .work/")
     pr.add_argument("--repo", default=".", help="Path to git repository (default: .)")
     pr.add_argument("--pre-wave", required=True, help="Commit SHA to restore")
     pr.add_argument("--rerun-cmd", default="", help="Optional command to run once on clean <PRE_WAVE> for baseline fact check")
+    pr.add_argument(
+        "--prune-pending-refs",
+        action="store_true",
+        help="Force-prune refs/kratos/red-pending/* even when recovering from a preflight-only interruption",
+    )
     pr.add_argument("--timeout", type=int, default=300, help="Timeout in seconds (default: 300)")
     pr.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
 
@@ -1694,9 +2612,21 @@ def main() -> int:
                 args.pre_wave,
                 rerun_cmd=args.rerun_cmd,
                 timeout_sec=args.timeout,
-                prune_pending_refs=True,
+                prune_pending_refs=True if args.prune_pending_refs else None,
             )
             rc = 0
+        elif args.subcommand == "preflight":
+            rc, data = preflight_wave(
+                repo_root,
+                wave=args.wave,
+                manifest_path=Path(args.manifest),
+                lint_cmds=args.lint_cmd,
+                test_cmds=args.test_cmd,
+                locked_from=args.locked_from,
+                locks_from_plan=args.locks_from_plan,
+                timeout_sec=args.timeout,
+                collect_all_lint=args.collect_all_lint,
+            )
         else:
             rc, data = merge_wave(
                 repo_root,
@@ -1709,6 +2639,7 @@ def main() -> int:
                 message=args.message,
                 confirm_token=args.confirm_token,
                 timeout_sec=args.timeout,
+                collect_all_lint=args.collect_all_lint,
             )
     except Exception as exc:  # noqa: BLE001
         print(f"[kratos_ctl] error: {exc}", file=sys.stderr)

@@ -721,6 +721,9 @@ def analyze(
     no_hints: bool,
     no_fail: bool,
     locks_from_plan: list[str] | None = None,
+    *,
+    ignore_inflight_markers: set[str] | None = None,
+    ignore_work_untracked: bool = False,
 ) -> dict:
     diff_range = [base_sha] if worktree else [f"{base_sha}..{head_sha}"]
 
@@ -1012,13 +1015,26 @@ def analyze(
 
     oversized_files.sort(key=lambda x: -x["lines"])
 
+    ignored_markers = ignore_inflight_markers or set()
     auditing_live = worktree
     if not worktree:
         cur_head = run_git(repo, ["rev-parse", "--verify", "HEAD"])
         if cur_head.returncode == 0 and cur_head.stdout.strip() == head_sha:
             auditing_live = True
-            wt_st = run_git(repo, ["status", "--porcelain"])
-            dirty_lines = [ln for ln in split_lf_lines(wt_st.stdout) if ln.strip()]
+            filter_work = bool(ignore_work_untracked or ignored_markers)
+            st_args = ["status", "--porcelain", "-uall" if filter_work else "-unormal"]
+            wt_st = run_git(repo, st_args)
+            dirty_lines = []
+            for ln in split_lf_lines(wt_st.stdout):
+                if not ln.strip():
+                    continue
+                if filter_work and ln[:2] == "??":
+                    p = ln[3:].strip().strip('"').replace("\\", "/")
+                    if ignore_work_untracked and (p == ".work" or p.startswith(".work/")):
+                        continue
+                    if ignored_markers and p.startswith(".work/integrator/"):
+                        continue
+                dirty_lines.append(ln)
             if dirty_lines:
                 red_flags.append(
                     {
@@ -1046,26 +1062,58 @@ def analyze(
                 }
             )
 
-    inflight_marker = repo / ".work" / "integrator" / "red-inflight.json"
-    if inflight_marker.is_file():
-        inf_pre = ""
-        try:
-            inf_pre = str(json.loads(inflight_marker.read_text(encoding="utf-8")).get("pre_wave", "")).strip()
-        except (OSError, json.JSONDecodeError):
+    head_detached = False
+    if not auditing_live:
+        sym_chk = run_git(repo, ["symbolic-ref", "-q", "HEAD"])
+        head_detached = sym_chk.returncode != 0
+
+    for marker_name, marker_label in (
+        ("red-inflight.json", "RED_WAVE"),
+        ("wave-inflight.json", "WAVE"),
+        ("preflight-inflight.json", "preflight"),
+    ):
+        if marker_name in ignored_markers:
+            continue
+        inflight_marker = repo / ".work" / "integrator" / marker_name
+        if inflight_marker.is_file():
             inf_pre = ""
-        if auditing_live or (inf_pre and head_sha == inf_pre):
-            hint_sha = inf_pre or "<PRE_WAVE>"
-            red_flags.append(
-                {
-                    "type": "INFLIGHT_WAVE_LEFTOVER",
-                    "file": ".work/integrator/red-inflight.json",
-                    "line": None,
-                    "detail": (
-                        "interrupted `RED_WAVE` sentinel `.work/integrator/red-inflight.json` found; "
-                        f"run `kratos_ctl.py rollback-wave --pre-wave {hint_sha}` to restore branch & clean worktree before Pass"
-                    ),
-                }
-            )
+            inf_branch_ref = ""
+            corrupt = False
+            try:
+                parsed_inf = json.loads(inflight_marker.read_text(encoding="utf-8"))
+                if isinstance(parsed_inf, dict):
+                    inf_pre = str(parsed_inf.get("pre_wave", "")).strip()
+                    inf_branch_ref = str(parsed_inf.get("orig_branch_ref", "")).strip()
+                    if not inf_branch_ref:
+                        ob = str(parsed_inf.get("orig_branch", "")).strip()
+                        if ob:
+                            inf_branch_ref = f"refs/heads/{ob}"
+                else:
+                    corrupt = True
+            except (OSError, json.JSONDecodeError):
+                corrupt = True
+            branch_matches_head = False
+            if inf_branch_ref and not auditing_live:
+                br_rev = run_git(repo, ["rev-parse", "--verify", f"{inf_branch_ref}^{{commit}}"])
+                branch_matches_head = br_rev.returncode == 0 and br_rev.stdout.strip() == head_sha
+            if (
+                auditing_live
+                or (inf_pre and (head_sha == inf_pre or base_sha == inf_pre))
+                or branch_matches_head
+                or (corrupt and head_detached)
+            ):
+                hint_sha = inf_pre or "<PRE_WAVE>"
+                red_flags.append(
+                    {
+                        "type": "INFLIGHT_WAVE_LEFTOVER",
+                        "file": f".work/integrator/{marker_name}",
+                        "line": None,
+                        "detail": (
+                            f"interrupted `{marker_label}` sentinel `.work/integrator/{marker_name}` found; "
+                            f"run `kratos_ctl.py rollback-wave --pre-wave {hint_sha}` to restore branch & clean worktree before Pass"
+                        ),
+                    }
+                )
 
     base_proto: str | None = None
     if base_sha != EMPTY_TREE_SHA:

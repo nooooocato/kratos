@@ -772,16 +772,16 @@ class LockedFromVerifyScopeTests(unittest.TestCase):
             self.assertIn("LOCK_ANCHOR_REMOVED", ftypes)
             self.assertIn("LOCKED_TEST_MODIFIED", ftypes)
 
-            # Leftover .work/integrator/red-inflight.json must trigger INFLIGHT_WAVE_LEFTOVER on live HEAD audit
-            # AND even when auditing explicit `--head <orig_branch>` matching pre_wave!
+            # Leftover red-inflight.json, wave-inflight.json, or preflight-inflight.json must trigger INFLIGHT_WAVE_LEFTOVER
             cur_head = run_git(repo, "rev-parse", "HEAD")
-            inflight = repo / ".work" / "integrator" / "red-inflight.json"
-            inflight.parent.mkdir(parents=True, exist_ok=True)
-            inflight.write_text(json.dumps({"wave": "red", "pre_wave": cur_head}), encoding="utf-8")
-            inf_res = run_scope(repo, "--base", track_base, "--json")
-            self.assertEqual(inf_res.returncode, 2, inf_res.stdout + inf_res.stderr)
-            self.assertIn("INFLIGHT_WAVE_LEFTOVER", {f["type"] for f in json.loads(inf_res.stdout)["red_flags"]})
-            inflight.unlink()
+            for marker_name in ("red-inflight.json", "wave-inflight.json", "preflight-inflight.json"):
+                inflight = repo / ".work" / "integrator" / marker_name
+                inflight.parent.mkdir(parents=True, exist_ok=True)
+                inflight.write_text(json.dumps({"wave": "red", "pre_wave": cur_head}), encoding="utf-8")
+                inf_res = run_scope(repo, "--base", track_base, "--json")
+                self.assertEqual(inf_res.returncode, 2, inf_res.stdout + inf_res.stderr)
+                self.assertIn("INFLIGHT_WAVE_LEFTOVER", {f["type"] for f in json.loads(inf_res.stdout)["red_flags"]})
+                inflight.unlink()
 
             # Red-team C1: git mv rename of plan.md while erasing [red_lock] MUST STILL BE CAUGHT via --follow!
             repo2 = Path(td) / "repo_rename"
@@ -926,6 +926,51 @@ class LockedFromVerifyScopeTests(unittest.TestCase):
             self.assertEqual(p_dir.returncode, 2, p_dir.stdout + p_dir.stderr)
             ft_dir = {f["type"] for f in json.loads(p_dir.stdout)["red_flags"]}
             self.assertIn("LOCKED_TEST_MODIFIED", ft_dir)
+
+    def test_redteam_r2_show_untracked_no_and_post_update_ref_sigkill_inflight(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            pre = commit_files(repo, {"src/a.py": "x = 1\n"}, "base")
+            final = commit_files(repo, {"src/a.py": "x = 2\n"}, "final")
+
+            # H3: status.showUntrackedFiles=no MUST NOT hide untracked files from CLI DIRTY_WORKTREE
+            run_git(repo, "config", "status.showUntrackedFiles", "no")
+            (repo / "leaked_artifact.txt").write_text("dirty\n", encoding="utf-8")
+            p_dirty = run_scope(repo, "--base", pre, "--json")
+            self.assertEqual(p_dirty.returncode, 2, p_dirty.stdout + p_dirty.stderr)
+            self.assertIn("DIRTY_WORKTREE", {f["type"] for f in json.loads(p_dirty.stdout)["red_flags"]})
+            (repo / "leaked_artifact.txt").unlink()
+            run_git(repo, "config", "--unset", "status.showUntrackedFiles")
+
+            # M2: SIGKILL between `update-ref` and `_reattach_branch_if_needed` leaves detached HEAD at wip_sha,
+            # branch at `final`, and wave-inflight.json with `pre_wave=pre` -> auditing `--base pre --head <branch>`
+            # MUST still raise INFLIGHT_WAVE_LEFTOVER.
+            orig_branch = run_git(repo, "rev-parse", "--abbrev-ref", "HEAD")
+            run_git(repo, "checkout", "--detach", pre)
+            (repo / "src" / "a.py").write_text("x = 99\n", encoding="utf-8")
+            run_git(repo, "add", "src/a.py")
+            run_git(repo, "commit", "-m", "wip: w1")
+            inf = repo / ".work" / "integrator" / "wave-inflight.json"
+            inf.parent.mkdir(parents=True, exist_ok=True)
+            inf.write_text(
+                json.dumps(
+                    {
+                        "action": "merge-wave",
+                        "wave": "green",
+                        "pre_wave": pre,
+                        "orig_branch": orig_branch,
+                        "orig_branch_ref": f"refs/heads/{orig_branch}",
+                    }
+                ),
+                encoding="utf-8",
+            )
+            p_m2 = run_scope(repo, "--base", pre, "--head", orig_branch, "--json")
+            self.assertEqual(p_m2.returncode, 2, p_m2.stdout + p_m2.stderr)
+            self.assertIn(
+                "INFLIGHT_WAVE_LEFTOVER",
+                {f["type"] for f in json.loads(p_m2.stdout)["red_flags"]},
+            )
 
 
 if __name__ == "__main__":

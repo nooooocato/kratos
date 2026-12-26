@@ -14,7 +14,7 @@ description: >-
 - **冷审隔离**：
   - 主线定位 Track（或指定变更范围），预跑 `L4` 雷达（若已配）与 `python -B <plugin_dir>/scripts/drift_radar.py --repo .`（有 `radar_since_sha` 则带上）；`verify_scope.py`（有活跃 Track 时带 `--locks-from-plan <plan.md>`）由冷审亲自执行（禁热会话代跑），门禁阻塞与盲区按 `PROTOCOL.md §5` 判定。
   - **承接作者热会话时严禁自审**：将全轨 `<track_base>..HEAD`、`spec/plan/product/product-ambitions/tech-stack`、命中 SOP、`L4`/雷达输出、`PROTOCOL.md §5` 及下方 6 轴全文（零作者辩解，脚本路径展开为绝对路径）委托给冷 `e2a-verifier.md`（按 `agy-models.md` 分档；降级口径见 `PROTOCOL.md §4`）。新开冷窗调用可直接执行。
-  - **黑盒试吃与静动拆分（按需）**：涉用户可见交互且 `L0`–`L3` 已绿（非“仅审不改”或无活跃轨只读审查）时，按需派冷 `playtester.md`（活跃 Track 缺工具最多派 1 轮 `toolsmith.md` 落 `.work/tools/`，无活跃轨或仍缺/需改代码依赖则直接记 `SKIPPED` 入盲区；端口/锁冲突则在门禁后串行），仅收回纯文本摘要与路径。`/swarm` 下按 `swarm-scheduler.md` 可将纯静态只读审与动态 `L0`–`L4`/`playtester` 并行错峰，**汇总严格 Fail-Closed**（任一 `Blocked`/`Fail` 即升级，热会话禁降级或豁免）。
+  - **黑盒试吃与静动并行冷验（重轨默认推荐）**：涉用户可见交互且 `L0`–`L3` 已绿（非“仅审不改”或无活跃轨只读审查）时，经独立 `invoke_subagent` 派**零源码 `playtester.md`**（**禁入编码/审校 `/swarm` 看板**；活跃 Track 缺工具最多派 1 轮 `toolsmith.md` 落 `.work/tools/`，无活跃轨或仍缺记 `SKIPPED` 入盲区；端口/锁冲突则在门禁后串行），仅收纯文本摘要与路径。`/swarm` 重轨按 `swarm-scheduler.md §3` 在冻结 `<green_sha>` 上**同轮并派静态 6 轴/安全冷审席（`LLM-IO`，只读 `inherit`）+ 动态 `verify_scope`/`L0`–`L3` 席（`CPU-Build`，复用主线预跑 `L4`，锁测修改/断言下降红旗叠加 `spec.md` 变更必报 `[CONTRACT_MUTATION]`）**，与独立 `playtester` Join 后**严格 Fail-Closed 聚合**（热会话禁降级豁免）。
 
 沿 6 条轴核验：
 1. **契约与放弃清单**：必保项、数值预算与外部裁判全数实测通过，无偷跑 `product-ambitions` 或越界实现放弃项。
@@ -51,7 +51,7 @@ description: >-
    - 本项目有效：派 `librarian.md`（按 `agy-models.md` 选低幻觉档）合入 `knowledge/`，仅刷新本轨触及的 `[Stale?]` 卡与旧 SOP；专有文档 SOP 入 `kratos/guides/` 挂 `AGENTS.md`（工具闭环入 `.agents/skills/`）；长期脚本从 `.work/tools/` 转正入 `scripts/`，清空 `.work/`。
    - 跨项目通用：人类同意毕业导出时，剥离私有假设提纯为独立 `<name>/SKILL.md`（参照 `agentic-core` 与 `skill-taste`）。
 3. **账本代谢**：按 `PROTOCOL.md §4` 守 `ACTIVE.md` 额度与 **Code Eats Prose**（机械化规则留待后续转 CI 再毕业，不在归档夹带业务码），并代谢 `BACKLOG.md`（删已解/过期项、补记近期延后项）。
-4. **搬移提交**：补齐 `plan.md` 终局摘要（含 `[checkpoint]` 与降级标签），移入 `kratos/archive/<id>/`、更新 `tracks.md` 与 `archive/index.md`，提交 `chore(kratos): archive '<id>' and distill context`。归档后默认提醒开新窗接下轨（防多轨击穿长上下文缓存，过夜 `/goal` 除外）。
+4. **搬移提交**：补齐 `plan.md` 终局摘要（含 `[checkpoint]` 与降级标签），移入 `kratos/archive/<id>/`、更新 `tracks.md` 与 `archive/index.md`，提交 `chore(kratos): archive '<id>' and distill context`。归档后严守「1 重轨 = 1 新鲜 Root 会话」，禁止在上下文已重的同窗开新轨（即便过夜 `/goal` 亦须按轨切新窗防缓存断崖）。
 
 ## 4. 干净逻辑回滚（按需触发）
 - 结合 `git log` 与 `plan.md` `[checkpoint]` 精准锁定提交范围（留意 rebase/merge 与后续依赖）。
