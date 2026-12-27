@@ -61,7 +61,7 @@ _NEGATED_FAST_CLI_RE = re.compile(
     r"""|(?:\bagy-fast-mcp\s+--cli\b|mcp-server\.mjs["']?\s+--cli\b)(?:(?!\.\s)[^;,\n。；，!?！？]){0,30}?(?:\b(?:disabled|ignored|skipped|off|forbidden|unavailable)\b|(?:禁用|无效|不可用|跳过)))""",
     re.IGNORECASE,
 )
-_SAFE_CLI_PATH_RE = re.compile(r"^[A-Za-z0-9_./:@ +\-]+$")
+_SAFE_CLI_PATH_RE = re.compile(r"^[A-Za-z0-9_./:@ +~\-]+$")
 _EXEMPT_SUBAGENT_TYPES = frozenset({"image-generator"})
 _DENIED_SUBAGENT_MODELS = frozenset({"", "inherit", "auto", "default"})
 _AUTO_CALLER_MODELS = frozenset({"", "auto", "default"})

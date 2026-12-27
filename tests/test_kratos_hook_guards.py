@@ -338,6 +338,24 @@ class KratosHookGuardTests(unittest.TestCase):
                 with mock.patch.object(mod.shutil, "which", return_value=None):
                     self.assertEqual(mod._detect_agy_fast_cli(), "")
 
+            # Windows 8.3 short paths (e.g. GitHub Actions `C:/Users/RUNNER~1/...`) contain `~` and are literal inside quotes
+            short_plugins = root / "RUNNER~1" / "plugins"
+            short_hook = short_plugins / "kratos" / "hooks" / "kratos_hook.py"
+            short_hook.parent.mkdir(parents=True)
+            short_hook.write_text("", encoding="utf-8")
+            short_mjs = short_plugins / "agy-fast" / "dist" / "mcp-server.mjs"
+            short_mjs.parent.mkdir(parents=True)
+            short_mjs.write_text("// stub\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"KRATOS_DISABLE_FAST_HINT": ""}, clear=False), mock.patch.object(
+                mod, "__file__", str(short_hook)
+            ), mock.patch.object(
+                mod.shutil, "which", side_effect=lambda exe: "/usr/bin/node" if exe == "node" else None
+            ):
+                short_cli = mod._detect_agy_fast_cli()
+                self.assertIn("RUNNER~1", short_cli)
+                self.assertIn("mcp-server.mjs", short_cli)
+                self.assertTrue(short_cli.startswith('node "'))
+
             # H4-1 & Round-2: paths with $, `, %, (), #, or PowerShell Unicode smart quotes ” MUST be rejected
             for bad_dir in ("proj$var", "proj`tick", "proj%pct", "proj(sub)#x", "alice\u201d (echo hi) #"):
                 bad_plugins = root / bad_dir / "plugins"
