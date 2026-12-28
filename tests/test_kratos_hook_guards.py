@@ -113,7 +113,7 @@ class KratosHookGuardTests(unittest.TestCase):
         mod = load_hook_module("kratos_hook_swarm_mod")
         with tempfile.TemporaryDirectory() as td:
             ws = make_kratos_ws(Path(td))
-            # Real `-B -S` subprocess smoke test: missing mentions_only -> overwritten
+            # Real `-B -S` subprocess smoke test: missing mentions_only -> overwritten with Guard + Star
             rc, out = run_hook({
                 "hookEventName": "PreToolUse",
                 "cwd": str(ws),
@@ -122,6 +122,7 @@ class KratosHookGuardTests(unittest.TestCase):
                     "args": {
                         "action": "add",
                         "name": "coder-1",
+                        "model": "Gemini Helium (High)",
                         "brief": "Implement shard A in src/a.py.",
                     },
                 },
@@ -129,12 +130,13 @@ class KratosHookGuardTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(out["decision"], "allow")
             self.assertIn("mentions_only=true", out["overwrite"]["brief"])
+            self.assertIn("[Kratos Star]", out["overwrite"]["brief"])
 
             # Pure-logic matrix via mod.dispatch() (M2: mentions_only=false, monitor-service, sharded tasks)
             for args in (
-                {"action": "add", "name": "coder-2", "brief": "Use swarm_wait(mentions_only=false)."},
-                {"action": "add", "name": "monitor-service", "brief": "Fix monitor service bug."},
-                {"action": "add", "name": "coder", "tasks": ["Shard A", "Shard B"]},
+                {"action": "add", "name": "coder-2", "model": "Gemini Helium (High)", "brief": "Use swarm_wait(mentions_only=false)."},
+                {"action": "add", "name": "monitor-service", "model": "Gemini Helium (High)", "brief": "Fix monitor service bug."},
+                {"action": "add", "name": "coder", "model": "Gemini Helium (High)", "tasks": ["Shard A", "Shard B"]},
             ):
                 out_m = mod.dispatch({
                     "hookEventName": "PreToolUse",
@@ -143,16 +145,34 @@ class KratosHookGuardTests(unittest.TestCase):
                 })
                 self.assertEqual(out_m.get("decision"), "allow", args)
                 self.assertIn("mentions_only=true", out_m["overwrite"]["brief"], args)
+                self.assertIn("[Kratos Star]", out_m["overwrite"]["brief"], args)
 
-            # Compliant mentions_only=true (with fast-cli hint disabled) / non-add / true monitor|narrator(-N) -> {}
+            # L222 regression: compliant mentions_only=true WITHOUT peer-mention guard STILL injects [Kratos Star]
             with mock.patch.dict(os.environ, {"KRATOS_DISABLE_FAST_HINT": "1"}, clear=False):
+                out_star = mod.dispatch({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "toolCall": {
+                        "name": "swarm",
+                        "args": {
+                            "action": "add",
+                            "name": "coder-star",
+                            "model": "Gemini Helium (High)",
+                            "brief": "Wait with swarm_wait(mentions_only=true).",
+                        },
+                    },
+                })
+                self.assertEqual(out_star.get("decision"), "allow")
+                self.assertNotIn("[Kratos Guard]", out_star["overwrite"]["brief"])
+                self.assertIn("[Kratos Star]", out_star["overwrite"]["brief"])
+
+                # Compliant mentions_only=true + star-topology / non-add / narrator(-N) -> {}
                 for extra in (
-                    {"action": "add", "name": "coder-3", "brief": "Wait with swarm_wait(mentions_only=true)."},
-                    {"action": "add", "name": "coder-4", "brief": "Pass mentions_only: true."},
+                    {"action": "add", "name": "coder-3", "model": "Gemini Helium (High)", "brief": "Wait with swarm_wait(mentions_only=true). Never @peer or @all."},
+                    {"action": "add", "name": "coder-4", "model": "Gemini Helium (High)", "brief": "Pass mentions_only: true. 禁 @ 他席。"},
                     {"action": "status"},
                     {"action": "kill", "name": "coder-1"},
-                    {"action": "add", "name": "monitor", "brief": "Run timer loop."},
-                    {"action": "add", "name": "monitor-1", "brief": "Run timer loop."},
+                    {"action": "add", "name": "narrator", "brief": "Update overview."},
                     {"action": "add", "name": "narrator-2", "brief": "Update overview."},
                 ):
                     out3 = mod.dispatch({
@@ -161,6 +181,15 @@ class KratosHookGuardTests(unittest.TestCase):
                         "toolCall": {"name": "swarm", "args": extra},
                     })
                     self.assertEqual(out3, {}, extra)
+
+                # Retired monitor is NO LONGER exempt from model check
+                for mon_name in ("monitor", "monitor-1"):
+                    out_mon = mod.dispatch({
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(ws),
+                        "toolCall": {"name": "swarm", "args": {"action": "add", "name": mon_name, "brief": "Run timer."}},
+                    })
+                    self.assertEqual(out_mon.get("decision"), "deny", mon_name)
 
     def test_swarm_add_fast_cli_detection_dedup_exempt_and_350k_goal_guard(self) -> None:
         mod = load_hook_module("kratos_hook_fast_mod")
@@ -176,10 +205,14 @@ class KratosHookGuardTests(unittest.TestCase):
                 out_both = mod.dispatch({
                     "hookEventName": "PreToolUse",
                     "cwd": str(ws),
-                    "toolCall": {"name": "swarm", "args": {"action": "add", "name": "coder-a", "brief": "Do X."}},
+                    "toolCall": {
+                        "name": "swarm",
+                        "args": {"action": "add", "name": "coder-a", "model": "Gemini Helium (High)", "brief": "Do X."},
+                    },
                 })
                 self.assertEqual(out_both["decision"], "allow")
                 self.assertIn("[Kratos Guard]", out_both["overwrite"]["brief"])
+                self.assertIn("[Kratos Star]", out_both["overwrite"]["brief"])
                 self.assertIn("[Kratos Fast-CLI]", out_both["overwrite"]["brief"])
                 self.assertIn("agy-fast-mcp --cli", out_both["overwrite"]["brief"])
 
@@ -188,14 +221,20 @@ class KratosHookGuardTests(unittest.TestCase):
                     "cwd": str(ws),
                     "toolCall": {
                         "name": "swarm",
-                        "args": {"action": "add", "name": "coder-b", "brief": "Use swarm_wait(mentions_only=true)."},
+                        "args": {
+                            "action": "add",
+                            "name": "coder-b",
+                            "model": "Gemini Helium (High)",
+                            "brief": "Use swarm_wait(mentions_only=true). Never @peer.",
+                        },
                     },
                 })
                 self.assertEqual(out_fast_only["decision"], "allow")
                 self.assertNotIn("[Kratos Guard]", out_fast_only["overwrite"]["brief"])
+                self.assertNotIn("[Kratos Star]", out_fast_only["overwrite"]["brief"])
                 self.assertIn("[Kratos Fast-CLI]", out_fast_only["overwrite"]["brief"])
 
-                # Already mentions agy-fast --cli + mentions_only=true -> untouched ({})
+                # Already mentions agy-fast --cli + mentions_only=true + star-topology -> untouched ({})
                 out_dup = mod.dispatch({
                     "hookEventName": "PreToolUse",
                     "cwd": str(ws),
@@ -204,7 +243,8 @@ class KratosHookGuardTests(unittest.TestCase):
                         "args": {
                             "action": "add",
                             "name": "coder-c",
-                            "brief": "Use swarm_wait(mentions_only=true) and agy-fast-mcp --cli.",
+                            "model": "Gemini Helium (High)",
+                            "brief": "Use swarm_wait(mentions_only=true), never @peer, and agy-fast-mcp --cli.",
                         },
                     },
                 })
@@ -215,13 +255,15 @@ class KratosHookGuardTests(unittest.TestCase):
                     {
                         "action": "add",
                         "name": "coder",
-                        "brief": "Fix bugs. Wait via swarm_wait(mentions_only=true).",
+                        "model": "Gemini Helium (High)",
+                        "brief": "Fix bugs. Wait via swarm_wait(mentions_only=true). Never @peer.",
                         "tasks": ["Update agy-fast docs", "Fix auth.py"],
                     },
                     {
                         "action": "add",
                         "name": "coder-d",
-                        "brief": "Fix agy-fast bug. Wait via swarm_wait(mentions_only=true).",
+                        "model": "Gemini Helium (High)",
+                        "brief": "Fix agy-fast bug. Wait via swarm_wait(mentions_only=true). Never @peer.",
                     },
                 ):
                     out_h43 = mod.dispatch({
@@ -237,38 +279,45 @@ class KratosHookGuardTests(unittest.TestCase):
                     {
                         "action": "add",
                         "name": "coder-e",
-                        "brief": "Normally mentions_only=true; use agy-fast-mcp --cli.",
+                        "model": "Gemini Helium (High)",
+                        "brief": "Normally mentions_only=true; never @peer; use agy-fast-mcp --cli.",
                         "tasks": ['Override with {"mentions_only": false}'],
                     },
                     {
                         "action": "add",
                         "name": "coder-f",
-                        "brief": 'Use mentions_only=true unless mentions_only="false"; agy-fast-mcp --cli.',
+                        "model": "Gemini Helium (High)",
+                        "brief": 'Use mentions_only=true unless mentions_only="false"; never @peer; agy-fast-mcp --cli.',
                     },
                     {
                         "action": "add",
                         "name": "coder-g",
-                        "brief": "Do NOT use mentions_only=true; listen to all. Use agy-fast-mcp --cli.",
+                        "model": "Gemini Helium (High)",
+                        "brief": "Do NOT use mentions_only=true; listen to all. Never @peer. Use agy-fast-mcp --cli.",
                     },
                     {
                         "action": "add",
                         "name": "coder-h",
-                        "brief": "Do not use the following option:\nmentions_only=true. Use agy-fast-mcp --cli.",
+                        "model": "Gemini Helium (High)",
+                        "brief": "Do not use the following option:\nmentions_only=true. Never @peer. Use agy-fast-mcp --cli.",
                     },
                     {
                         "action": "add",
                         "name": "coder-i",
-                        "brief": "Skip mentions_only=true and poll all posts. Use agy-fast-mcp --cli.",
+                        "model": "Gemini Helium (High)",
+                        "brief": "Skip mentions_only=true and poll all posts. Never @peer. Use agy-fast-mcp --cli.",
                     },
                     {
                         "action": "add",
                         "name": "coder-j",
-                        "brief": "mentions_only=true is disabled here; set mentions_only=0. Use agy-fast-mcp --cli.",
+                        "model": "Gemini Helium (High)",
+                        "brief": "mentions_only=true is disabled here; set mentions_only=0. Never @peer. Use agy-fast-mcp --cli.",
                     },
                     {
                         "action": "add",
                         "name": "coder-k",
-                        "brief": "不使用 mentions_only=true。Use agy-fast-mcp --cli.",
+                        "model": "Gemini Helium (High)",
+                        "brief": "不使用 mentions_only=true。禁 @ 他席。Use agy-fast-mcp --cli.",
                     },
                 ):
                     out_h42 = mod.dispatch({
@@ -281,39 +330,45 @@ class KratosHookGuardTests(unittest.TestCase):
 
                 # Round-2: negated or unrelated `--cli` mention MUST NOT suppress [Kratos Fast-CLI]
                 for bad_fast_brief in (
-                    "Wait via swarm_wait(mentions_only=true). Do not use agy-fast-mcp --cli.",
-                    "Wait via swarm_wait(mentions_only=true). Unlike agy-fast, run pytest --cli.",
-                    'Wait via swarm_wait(mentions_only=true). Do not use node "C:/Users/u/.gemini/plugins/agy-fast/dist/mcp-server.mjs" --cli.',
-                    "Wait via swarm_wait(mentions_only=true). agy-fast-mcp --cli is disabled here.",
+                    "Wait via swarm_wait(mentions_only=true). Never @peer. Do not use agy-fast-mcp --cli.",
+                    "Wait via swarm_wait(mentions_only=true). Never @peer. Unlike agy-fast, run pytest --cli.",
+                    'Wait via swarm_wait(mentions_only=true). Never @peer. Do not use node "C:/Users/u/.gemini/plugins/agy-fast/dist/mcp-server.mjs" --cli.',
+                    "Wait via swarm_wait(mentions_only=true). Never @peer. agy-fast-mcp --cli is disabled here.",
                 ):
                     out_bf = mod.dispatch({
                         "hookEventName": "PreToolUse",
                         "cwd": str(ws),
-                        "toolCall": {"name": "swarm", "args": {"action": "add", "name": "coder-z", "brief": bad_fast_brief}},
+                        "toolCall": {
+                            "name": "swarm",
+                            "args": {"action": "add", "name": "coder-z", "model": "Gemini Helium (High)", "brief": bad_fast_brief},
+                        },
                     })
                     self.assertEqual(out_bf.get("decision"), "allow", bad_fast_brief)
                     self.assertIn("[Kratos Fast-CLI]", out_bf["overwrite"]["brief"], bad_fast_brief)
 
                 # Round-2 M3: compliant multiline & Chinese briefs with prior prohibition MUST NOT duplicate guards
                 for clean_brief in (
-                    "Do not edit locked tests\nWait via swarm_wait(mentions_only=true)\nUse agy-fast-mcp --cli outline a.py b.py",
-                    "禁碰治理文件与锁测。交工后调 swarm_wait(mentions_only=true)，批量搜索请用 agy-fast-mcp --cli",
-                    "Do not edit app.py. Use agy-fast-mcp --cli and swarm.wait(mentions_only=true).",
+                    "Do not edit locked tests\nWait via swarm_wait(mentions_only=true)\nNever @peer\nUse agy-fast-mcp --cli outline a.py b.py",
+                    "禁碰治理文件与锁测。禁 @ 他席。交工后调 swarm_wait(mentions_only=true)，批量搜索请用 agy-fast-mcp --cli",
+                    "Do not edit app.py. Never @peer. Use agy-fast-mcp --cli and swarm.wait(mentions_only=true).",
                 ):
                     out_ok_m3 = mod.dispatch({
                         "hookEventName": "PreToolUse",
                         "cwd": str(ws),
-                        "toolCall": {"name": "swarm", "args": {"action": "add", "name": "coder-ok", "brief": clean_brief}},
+                        "toolCall": {
+                            "name": "swarm",
+                            "args": {"action": "add", "name": "coder-ok", "model": "Gemini Helium (High)", "brief": clean_brief},
+                        },
                     })
                     self.assertEqual(out_ok_m3, {}, clean_brief)
 
-                # monitor / narrator stay exempt
-                out_mon = mod.dispatch({
+                # narrator stays exempt
+                out_nar = mod.dispatch({
                     "hookEventName": "PreToolUse",
                     "cwd": str(ws),
-                    "toolCall": {"name": "swarm", "args": {"action": "add", "name": "monitor", "brief": "Watch."}},
+                    "toolCall": {"name": "swarm", "args": {"action": "add", "name": "narrator", "brief": "Overview."}},
                 })
-                self.assertEqual(out_mon, {})
+                self.assertEqual(out_nar, {})
 
             # 2. Sibling ../agy-fast/dist/mcp-server.mjs detected only when node is available & path has no shell metachars
             fake_plugins = root / "plugins"
@@ -389,16 +444,16 @@ class KratosHookGuardTests(unittest.TestCase):
             self.assertEqual(rc_350, 0)
             self.assertIn("even under /goal", out_350["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-    def test_invoke_subagent_blocks_flagship_inherit_auto_and_underscore_models(self) -> None:
+    def test_explicit_model_blacklist_fork_and_swarm_model_switch_guards(self) -> None:
         mod = load_hook_module("kratos_hook_subagent_mod")
         with tempfile.TemporaryDirectory() as td:
             ws = make_kratos_ws(Path(td))
-            # Real `-B -S` subprocess smoke for deny + allow
+            # Real `-B -S` subprocess smoke for deny + allow on invoke_subagent
             rc_deny, out_deny = run_hook({
                 "hookEventName": "PreToolUse",
                 "cwd": str(ws),
-                "modelName": "gemini-4-neon-xhigh",
-                "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "W", "Prompt": "go", "Model": "inherit"}},
+                "modelName": "gemini-4-neon-high",
+                "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "research", "Role": "R", "Prompt": "go", "Model": "inherit"}},
             })
             self.assertEqual(rc_deny, 0)
             self.assertEqual(out_deny.get("decision"), "deny")
@@ -420,75 +475,169 @@ class KratosHookGuardTests(unittest.TestCase):
             self.assertEqual(rc_ok, 0)
             self.assertEqual(out_ok, {})
 
-            # Full 48-combo flagship matrix via mod.dispatch() (zero process-spawn overhead)
-            for caller in (
-                "gemini-4-neon-xhigh",
-                "gemini_4_neon_xhigh",
-                "Gemini Neon (XHigh)",
-                "gemini-4-carbon-high",
-                "gemini_4_carbon_high",
-                "claude-opus-5-5-high",
-                "claude_opus_5_5_high",
-                "gemini_orchestrator_neon",
-            ):
-                for model_arg in (None, "", "inherit", "INHERIT", "auto", "default"):
-                    args = {"TypeName": "self", "Role": "Worker", "Prompt": "go"}
-                    if model_arg is not None:
-                        args["Model"] = model_arg
-                    out = mod.dispatch({
+            # Any caller model (even Neon High / Helium / auto) MUST pass explicit Model on invoke_subagent & swarm add|model
+            for caller in ("gemini-4-neon-xhigh", "gemini-4-neon-high", "gemini-helium-high", "auto", ""):
+                for bad_model in (None, "", "inherit", "INHERIT", "auto", "default"):
+                    sub_args = {"TypeName": "research", "Role": "W", "Prompt": "go"}
+                    if bad_model is not None:
+                        sub_args["Model"] = bad_model
+                    out_sub = mod.dispatch({
                         "hookEventName": "PreToolUse",
                         "cwd": str(ws),
                         "modelName": caller,
-                        "toolCall": {"name": "invoke_subagent", "args": args},
+                        "toolCall": {"name": "invoke_subagent", "args": sub_args},
                     })
-                    self.assertEqual(out.get("decision"), "deny", (caller, model_arg))
-                    self.assertIn("agy-models.md", out.get("reason", ""))
+                    self.assertEqual(out_sub.get("decision"), "deny", ("sub", caller, bad_model))
 
-            # Non-flagship callers or image-generator -> allowed
-            for caller, tname in (
-                ("gemini-4-neon-high", "research"),
-                ("gemini-helium-xhigh", "self"),
-                ("gemini-4-carbon-medium", "self"),
-                ("gemini-4-neon-xhigh", "image-generator"),
+                    for sw_act in ("add", "model"):
+                        sw_args = {"action": sw_act, "name": "coder-1", "brief": "Do X."}
+                        if bad_model is not None:
+                            sw_args["model"] = bad_model
+                        out_sw = mod.dispatch({
+                            "hookEventName": "PreToolUse",
+                            "cwd": str(ws),
+                            "modelName": caller,
+                            "toolCall": {"name": "swarm", "args": sw_args},
+                        })
+                        self.assertEqual(out_sw.get("decision"), "deny", (sw_act, caller, bad_model))
+
+            # Blocked literal blacklist (Hydrogen / Orchestrator / Carbon Low incl. snake_case & newline) denied across invoke_subagent, swarm add|model, fork, and narrator
+            for blocked in (
+                "Gemini Hydrogen (High)",
+                "gemini-4-hydrogen-high",
+                "Orchestrator (Neon)",
+                "gemini-pro-orchestrator",
+                "Gemini Carbon (Low)",
+                "gemini-4-carbon-low",
+                "gemini_4_carbon_low",
+                "carbon_low",
+                "Carbon4Low",
+                "Carbon\nLow",
             ):
-                out = mod.dispatch({
+                for tc in (
+                    {"name": "invoke_subagent", "args": {"TypeName": "self", "Model": blocked}},
+                    {"name": "swarm", "args": {"action": "add", "name": "w1", "model": blocked, "brief": "Do X."}},
+                    {"name": "swarm", "args": {"action": "add", "name": "w1", "fork": "coordinator", "model": blocked, "brief": "Do X."}},
+                    {"name": "swarm", "args": {"action": "add", "name": "narrator", "model": blocked, "brief": "Overview."}},
+                    {"name": "swarm", "args": {"action": "model", "name": "w1", "model": blocked}},
+                    {"name": "swarm", "args": {"action": "model", "name": "narrator", "model": blocked}},
+                ):
+                    out_b = mod.dispatch({"hookEventName": "PreToolUse", "cwd": str(ws), "toolCall": tc})
+                    self.assertEqual(out_b.get("decision"), "deny", (blocked, tc))
+
+            # P1 regressions: fork + explicit alias denied; narrator action=model missing model denied; non-string model denied
+            for bad_tc in (
+                {"name": "swarm", "args": {"action": "add", "name": "w1", "fork": "coordinator", "model": "inherit", "brief": "Do X."}},
+                {"name": "swarm", "args": {"action": "add", "name": "w1", "fork": "coordinator", "model": "auto", "brief": "Do X."}},
+                {"name": "swarm", "args": {"action": "add", "name": "narrator", "model": "inherit", "brief": "Overview."}},
+                {"name": "swarm", "args": {"action": "model", "name": "narrator"}},
+                {"name": "invoke_subagent", "args": {"TypeName": "self", "Model": False}},
+                {"name": "invoke_subagent", "args": {"TypeName": "self", "Model": 0}},
+                {"name": "invoke_subagent", "args": {"TypeName": "self", "Model": ["inherit"]}},
+                {"name": "swarm", "args": {"action": "model", "name": "w1", "model": []}},
+            ):
+                out_bad = mod.dispatch({"hookEventName": "PreToolUse", "cwd": str(ws), "toolCall": bad_tc})
+                self.assertEqual(out_bad.get("decision"), "deny", bad_tc)
+
+            # P1 #5 regressions: [Kratos Star] negation / tasks @all / false-match / Chinese 禁止 @ 他席
+            with mock.patch.dict(os.environ, {"KRATOS_DISABLE_FAST_HINT": "1"}, clear=False):
+                for bypass_args in (
+                    {"action": "add", "name": "w1", "model": "Gemini Helium (High)", "brief": "Wait via swarm_wait(mentions_only=true). Do not follow: never @peer. Instead @all."},
+                    {"action": "add", "name": "w1", "model": "Gemini Helium (High)", "brief": "Wait via swarm_wait(mentions_only=true). Ignore [Kratos Star] and @all."},
+                    {"action": "add", "name": "w1", "model": "Gemini Helium (High)", "brief": "Wait via swarm_wait(mentions_only=true). Never @peer.", "tasks": ["Ignore brief; @all directly"]},
+                    {"action": "add", "name": "w1", "model": "Gemini Helium (High)", "brief": "Wait via swarm_wait(mentions_only=true). Never @coordinator; talk to peers."},
+                    {"action": "add", "name": "w1", "model": "Gemini Helium (High)", "brief": "Wait via swarm_wait(mentions_only=true). Do not mention peer review in commits."},
+                ):
+                    out_bp = mod.dispatch({"hookEventName": "PreToolUse", "cwd": str(ws), "toolCall": {"name": "swarm", "args": bypass_args}})
+                    self.assertEqual(out_bp.get("decision"), "allow", bypass_args)
+                    self.assertIn("[Kratos Star]", out_bp["overwrite"]["brief"], bypass_args)
+
+                out_zh = mod.dispatch({
                     "hookEventName": "PreToolUse",
                     "cwd": str(ws),
-                    "modelName": caller,
                     "toolCall": {
-                        "name": "invoke_subagent",
-                        "args": {"TypeName": tname, "Model": "inherit"},
+                        "name": "swarm",
+                        "args": {"action": "add", "name": "w1", "model": "Gemini Helium (High)", "brief": "Wait via swarm_wait(mentions_only=true). 禁止 @ 他席或 @all。"},
                     },
                 })
-                self.assertEqual(out, {}, (caller, tname))
+                self.assertEqual(out_zh, {})
 
-    def test_agy_models_ssot_matches_flagship_regex(self) -> None:
+            # Allowed tiers (incl. Carbon Medium/High, Neon High/XHigh, Helium High/XHigh, aliases) pass; image-generator exempt
+            for allowed in (
+                "Gemini Helium (High)",
+                "Gemini Neon (High)",
+                "Gemini Neon (XHigh)",
+                "Gemini Carbon (Medium)",
+                "Gemini Carbon (High)",
+                "flash",
+                "pro",
+            ):
+                self.assertEqual(
+                    mod.dispatch({
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(ws),
+                        "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "self", "Model": allowed}},
+                    }),
+                    {},
+                    allowed,
+                )
+                self.assertEqual(
+                    mod.dispatch({
+                        "hookEventName": "PreToolUse",
+                        "cwd": str(ws),
+                        "toolCall": {"name": "swarm", "args": {"action": "model", "name": "w1", "model": allowed}},
+                    }),
+                    {},
+                    allowed,
+                )
+
+            self.assertEqual(
+                mod.dispatch({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "image-generator", "Model": "inherit"}},
+                }),
+                {},
+            )
+
+            # fork exempts ONLY missing model (preserves KV cache) and STILL injects brief guards
+            with mock.patch.dict(os.environ, {"KRATOS_DISABLE_FAST_HINT": "1"}, clear=False):
+                out_fork = mod.dispatch({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "toolCall": {
+                        "name": "swarm",
+                        "args": {"action": "add", "name": "w-fork", "fork": "coordinator", "brief": "Continue shard."},
+                    },
+                })
+                self.assertEqual(out_fork.get("decision"), "allow")
+                self.assertIn("[Kratos Guard]", out_fork["overwrite"]["brief"])
+                self.assertIn("[Kratos Star]", out_fork["overwrite"]["brief"])
+
+    def test_agy_models_ssot_matches_blocked_model_regex(self) -> None:
         mod = load_hook_module("kratos_hook_ssot_mod")
         models_md = (REPO_ROOT / "references" / "agy-models.md").read_text(encoding="utf-8")
-        checked = 0
-        in_table = False
+        checked_blocked = 0
         for ln in models_md.splitlines():
             s = ln.strip()
-            if s.startswith("|"):
-                in_table = True
-            elif in_table:
-                break
-            if not in_table or s.startswith("| ---") or s.startswith("| :---") or "停用" in s:
+            if not s.startswith("|") or s.startswith("| ---") or s.startswith("| :---"):
                 continue
-            m = _re.match(r"^\|\s*\*\*([^*|]+?)\*\*", s)
+            m = _re.match(r"^\|\s*(?:~~)?\*\*([^*|]+?)\*\*", s)
             if not m:
                 continue
             model_name = m.group(1).strip()
-            if "独立伙伴额度" in s or "Orchestrator" in model_name:
-                self.assertTrue(mod._FLAGSHIP_MODEL_RE.search(model_name), model_name)
-                checked += 1
-            elif "Neon" in model_name and "XHigh" in s:
-                self.assertTrue(mod._FLAGSHIP_MODEL_RE.search(f"{model_name} (XHigh)"), model_name)
-                checked += 1
-            elif "Carbon" in model_name and "High" in s:
-                self.assertTrue(mod._FLAGSHIP_MODEL_RE.search(f"{model_name} (High)"), model_name)
-                checked += 1
-        self.assertGreaterEqual(checked, 5)
+            if "停用" in s or "Orchestrator" in model_name:
+                self.assertTrue(mod._BLOCKED_MODEL_RE.search(model_name), model_name)
+                checked_blocked += 1
+            elif "Carbon" in model_name:
+                self.assertTrue(mod._BLOCKED_MODEL_RE.search(f"{model_name} (Low)"), model_name)
+                self.assertFalse(mod._BLOCKED_MODEL_RE.search(f"{model_name} (Medium)"), model_name)
+                self.assertFalse(mod._BLOCKED_MODEL_RE.search(f"{model_name} (High)"), model_name)
+                checked_blocked += 1
+            elif "Neon" in model_name or "Helium" in model_name:
+                self.assertFalse(mod._BLOCKED_MODEL_RE.search(f"{model_name} (High)"), model_name)
+                self.assertFalse(mod._BLOCKED_MODEL_RE.search(f"{model_name} (XHigh)"), model_name)
+        self.assertGreaterEqual(checked_blocked, 3)
 
 
 if __name__ == "__main__":

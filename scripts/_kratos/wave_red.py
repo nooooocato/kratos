@@ -22,7 +22,6 @@ from .git_state import (
     red_pending_ref,
     red_receipt_path,
     rollback_wave,
-    snapshot_head_refs,
     stable_hash,
 )
 from .manifest import apply_shards_squash, post_merge_path_audit
@@ -283,7 +282,6 @@ def _trial_red_wave(
             }
 
         pre_cmd_head = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
-        pre_heads = snapshot_head_refs(repo)
 
         lint_ok, lint_checks, lint_log = run_cmd_sequence(
             repo,
@@ -327,7 +325,6 @@ def _trial_red_wave(
             pre_cmd_head=pre_cmd_head,
             pre_cmd_tree=tree_oid,
             orig_branch_ref=orig_branch_ref,
-            pre_heads=pre_heads,
         )
         if drifted_sha:
             return branch_drift_payload(
@@ -378,6 +375,7 @@ def _trial_red_wave(
                 "pre_wave": pre_sha[:12],
                 "reason": (
                     f"red wave gate commands mutated tracked files or index ({red_tracked_dirty[0]}); "
+                    "lint_cmds/test_cmds must be check-only (format in shard before committing); "
                     "rolled back cleanly"
                 ),
                 "checks": [*lint_checks, *test_checks],

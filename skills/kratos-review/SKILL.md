@@ -43,7 +43,7 @@ description: >-
 - **「Review Fixes」TDD 纪律、大改分流与冷复验重停**：
   - **先红后绿修补**：涉业务行为、契约、权限、状态机或可测交互，**须先写失败复现/契约测试实跑见红再改码转绿**，在 commit 正文或 `plan.md`（有 Track 时）留红灯命令与 1 行摘要（仅不影响交互可达性、操作语义与契约输出的纯视觉/措辞/注释微调豁免；涉高危契约/安全/持久化改动单提 `[red_lock]`；**模糊反馈不得直接弱化 `spec.md` 或动 `[red_lock]`**，仅人类明确改契约时同步改 `spec.md` 走 `[TEST_DISPUTE]` 触发 `[CONTRACT_MUTATION]`），独立提交不 `--amend`。
   - **大改防偷渡**：超出原 `spec.md` 边界的大改默认建议先归档再开短 Track；属**原 `spec.md` 欠账**严禁正常完结归档（追加正式 Phase 切回 `kratos-work`，或开接棒轨标 `Superseded` 结转且 `product.md` 禁写未达标能力，或人类签字削范围）。审后修复**累计 `> 2` 轮**或达跨模块重构体量强制回流。
-  - **冷复验重停**：每次修复后复跑门禁并派独立冷 `e2a-verifier` 核验 `<pre_fix_HEAD>..HEAD`（多轮/触核心结构时末轮核对累计 `<first_review_HEAD>..HEAD`，涉关键交互补跑黑盒试吃）、更新 `plan.md`（有 Track 时补 `## Phase: Review Fixes` 与 `[checkpoint]`）后**刷新报告停在 HITL #4 等放行**；人类豁免项记入 `git notes`。
+  - **冷复验重停**：`Review Fixes` 中**`fixer` 仅跑目标复现与受影响模块快检**，全量权威门禁由本轮独立冷 `e2a-verifier` 单跑 1 次（核 `<pre_fix_HEAD>..HEAD`）；中间修复轮**免重跑 `L4` 覆盖率**（纯单栈且零共享协议/配置/锁文件改动时允许该栈增量复验），**但多轮/触核心结构及 Final HITL #4 放行前末轮须由冷 `e2a-verifier` 核对累计 `<first_review_HEAD>..HEAD` 并亲跑 1 次全栈 `L0`–`L3`**（涉关键交互补跑黑盒试吃），更新 `plan.md` 后**刷新报告停在 HITL #4 等放行**；人类豁免项记入 `git notes`。
 
 ## 3. 归档提纯与代谢（仅限活跃 Track，无活跃轨跳过；须经 HITL #4 明确放行，规则见 `PROTOCOL.md §4`）
 1. **回写现实基座**：产品能力或技术栈有实质变化时覆写 `product.md` 现状地图（**品味基线仅限人类编辑**）与 `tech-stack.md`（**无能力与技术栈变化时免覆写**）；涉交互变更或定性 UB 时更新 `journeys.md`。

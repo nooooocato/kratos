@@ -7,7 +7,7 @@
 
 ## 2. 输入（零作者辩解）与亲自扫域
 - **阶段验真**：`spec`/`plan`、`git diff <prev_checkpoint_or_pre_fix_HEAD>..HEAD`、`§5` 与命中知识卡/SOP。
-  - `Review Fixes` 复验另附 `product`/`tech-stack` 与上轮未结清单/决议，核无漏修、非豁免修复含实态回归断言与红灯摘要/高危 `[red_lock]`、无越界改分叉/UB；多轮或触核心结构末轮核累计 `<first_review_HEAD>..HEAD`。
+  - `Review Fixes` 复验另附 `product`/`tech-stack` 与上轮未结清单/决议，核无漏修、非豁免修复含实态回归断言与红灯摘要/高危 `[red_lock]`、无越界改分叉/UB。**去重门禁口径**：`fixer` 仅跑目标复现与局部快检，权威门禁由冷审单跑 1 次；中间修复轮**免重跑 `L4` 覆盖率**，纯单栈且零共享协议/配置/锁文件改动时允许该栈增量复验；多轮/触核心结构及 Final HITL #4 前末轮须核累计 `<first_review_HEAD>..HEAD` 并亲跑 1 次全栈 `L0`–`L3`。
 - **终局 6 轴冷审**：全轨 `<track_base>..HEAD`（`<track_base>` 取建轨提交父提交，首提交取空树 SHA），另附 `product.md`、`product-ambitions.md`、`tech-stack.md`、主线预跑的 `drift_radar`/`L4` 输出及 `kratos-review §1` 六轴全文。
 - **亲自扫域**：核阅 `git notes` 豁免/争议记录并亲自执行（无活跃 Track 仅审指定范围时省 `--locks-from-plan`）：
   `python -B <plugin_dir>/scripts/verify_scope.py --repo . --base <base_sha> --locks-from-plan <plan.md>`

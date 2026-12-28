@@ -42,20 +42,6 @@ def get_dirty_paths(
     return dirty
 
 
-def snapshot_head_refs(repo: Path) -> dict[str, str]:
-    proc = run_git(repo, ["for-each-ref", "--format=%(refname)%09%(objectname)", "refs/heads"])
-    if proc.returncode != 0:
-        return {}
-    out: dict[str, str] = {}
-    for ln in split_lf_lines(proc.stdout):
-        if "\t" not in ln:
-            continue
-        refname, oid = ln.split("\t", 1)
-        if refname:
-            out[refname] = oid.strip()
-    return out
-
-
 def check_branch_drift(repo: Path, orig_branch_ref: str, pre_sha: str) -> str | None:
     """Return current SHA if `orig_branch_ref` still exists and moved away from `pre_sha`."""
     if not orig_branch_ref:
@@ -108,9 +94,8 @@ def check_post_cmd_integrity(
     pre_cmd_head: str,
     pre_cmd_tree: str,
     orig_branch_ref: str,
-    pre_heads: dict[str, str],
 ) -> tuple[str | None, list[str]]:
-    """Verify detached HEAD, tree OID, orig_branch_ref, and refs/heads/* were untouched by gate commands."""
+    """Verify detached HEAD, tree OID, and orig_branch_ref were untouched by gate commands."""
     drifted_sha = check_branch_drift(repo, orig_branch_ref, pre_sha)
     if drifted_sha:
         return drifted_sha, [f"active branch `{orig_branch_ref}` drifted to `{drifted_sha[:12]}`"]
@@ -127,17 +112,12 @@ def check_post_cmd_integrity(
     if post_cmd_tree != pre_cmd_tree:
         issues.append("HEAD tree mutated")
     if orig_branch_ref:
+        sym_chk = run_git(repo, ["symbolic-ref", "-q", orig_branch_ref])
+        if sym_chk.returncode == 0:
+            issues.append(f"active branch `{orig_branch_ref}` turned into symbolic ref")
         orig_chk = run_git(repo, ["rev-parse", "--verify", f"{orig_branch_ref}^{{commit}}"])
         if orig_chk.returncode != 0:
             issues.append(f"active branch `{orig_branch_ref}` deleted")
-    post_heads = snapshot_head_refs(repo)
-    if post_heads != pre_heads:
-        mutated: list[str] = []
-        for ref in sorted(set(pre_heads) | set(post_heads)):
-            if pre_heads.get(ref) != post_heads.get(ref):
-                mutated.append(ref)
-        if mutated:
-            issues.append(f"branch ref(s) mutated: {', '.join(mutated[:4])}")
     return None, issues
 
 
@@ -254,6 +234,14 @@ def reattach_branch_if_needed(
         return
     if current_branch_ref(repo):
         return
+    sym_chk = run_git(repo, ["symbolic-ref", "-q", target_ref])
+    if sym_chk.returncode == 0 and restore_sha:
+        fix_sym = run_git(repo, ["update-ref", "--no-deref", target_ref, restore_sha])
+        if fix_sym.returncode != 0:
+            raise RuntimeError(
+                f"git update-ref --no-deref {target_ref} {restore_sha[:12]} failed while restoring symref branch: "
+                f"{fix_sym.stderr.strip()}"
+            )
     ref_chk = run_git(repo, ["rev-parse", "--verify", f"{target_ref}^{{commit}}"])
     if ref_chk.returncode != 0:
         if not restore_sha:
@@ -422,6 +410,15 @@ def rollback_wave(
             raise RuntimeError(
                 f"failed to restore detached HEAD from `{cur_ref}` during rollback: {det_rec.stderr.strip()}"
             )
+    elif preserve_concurrent_branch and reattach_ref and cur_ref == reattach_ref:
+        head_now = run_git(repo, ["rev-parse", "HEAD"])
+        if head_now.returncode == 0 and head_now.stdout.strip() != pre_sha:
+            clear_hidden_index_flags(repo)
+            det_rec = run_git(repo, ["checkout", "--detach", "-f", pre_sha])
+            if det_rec.returncode != 0:
+                raise RuntimeError(
+                    f"failed to detach from drifted branch `{cur_ref}` during rollback: {det_rec.stderr.strip()}"
+                )
 
     clear_hidden_index_flags(repo)
     removed_squash = remove_squash_msg(repo)

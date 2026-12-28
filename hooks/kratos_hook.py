@@ -2,11 +2,12 @@
 """Cross-OS Antigravity lifecycle hook for Kratos (stdlib-only, python -B -S safe).
 
 Guards (active ONLY in workspaces containing `kratos/PROTOCOL.md`, strict fail-open):
-1. PreToolUse (`swarm`): ensures `swarm(action="add")` briefs enforce
-   `swarm_wait(mentions_only=true)` and, when `agy-fast` CLI is detected locally,
-   appends a 1-line batching CLI hint (hooks do not dispatch inside swarm workers).
-2. PreToolUse (`invoke_subagent`): blocks blind `inherit`/`auto`/`default`/unset `Model`
-   when caller runs on a flagship tier (explicit flagship model names are allowed).
+1. PreToolUse (`swarm`): enforces explicit `model` + blocked-tier blacklist on
+   `swarm(action="add"|"model")` (`fork` exempts missing `model` only to preserve KV cache;
+   `narrator` exempt), injects `swarm_wait(mentions_only=true)`, star-topology soft reminder,
+   and local `agy-fast` CLI hint (hooks do not dispatch inside swarm workers).
+2. PreToolUse (`invoke_subagent`): enforces explicit `Model` + blocked-tier blacklist
+   (`image-generator` exempt; rejects unset/`inherit`/`auto`/`default`).
 3. PreInvocation (root coordinator only): backward tail-read of `transcriptPath` with a
    `CHECKPOINT` compaction barrier and per-conversation hysteresis state file (`<150K`
    reset, `250K` soft / `350K` strong reminders) to curb >250K cache-cliff re-billing.
@@ -31,13 +32,12 @@ _TAIL_MAX_SCAN = 2 * 1024 * 1024
 _CLEAR_BELOW_TOKENS = 150_000
 _THRESHOLDS_K: tuple[int, ...] = (250, 350)
 
-_FLAGSHIP_MODEL_RE = re.compile(
-    r"(?:(?<![A-Za-z])neon(?![A-Za-z])[^\n]{0,24}(?<![A-Za-z])xhigh(?![A-Za-z])|"
-    r"(?<![A-Za-z])carbon(?![A-Za-z])[^\n]{0,24}(?<![A-Za-z])high(?![A-Za-z])|"
-    r"(?<![A-Za-z])(?:opus|sonnet|orchestrator)(?![A-Za-z]))",
+_EXEMPT_SWARM_NAME_RE = re.compile(r"^narrator(?:-\d+)?$", re.IGNORECASE)
+_BLOCKED_MODEL_RE = re.compile(
+    r"(?:(?<![A-Za-z])(?:hydrogen|orchestrator)(?![A-Za-z])|"
+    r"(?<![A-Za-z])carbon(?![A-Za-z])[\s\S]{0,20}(?<![A-Za-z])low(?![A-Za-z]))",
     re.IGNORECASE,
 )
-_EXEMPT_SWARM_NAME_RE = re.compile(r"^(?:monitor|narrator)(?:-\d+)?$", re.IGNORECASE)
 _MENTIONS_ONLY_TRUE_RE = re.compile(
     r"""["'`]?\bmentions_only\b["'`]?\s*[:=]\s*["'`]?\btrue\b["'`]?""",
     re.IGNORECASE,
@@ -63,11 +63,24 @@ _NEGATED_FAST_CLI_RE = re.compile(
 )
 _SAFE_CLI_PATH_RE = re.compile(r"^[A-Za-z0-9_./:@ +~\-]+$")
 _EXEMPT_SUBAGENT_TYPES = frozenset({"image-generator"})
-_DENIED_SUBAGENT_MODELS = frozenset({"", "inherit", "auto", "default"})
-_AUTO_CALLER_MODELS = frozenset({"", "auto", "default"})
+_EXPLICIT_ALIAS_DENIED = frozenset({"inherit", "auto", "default"})
+_NO_PEER_MENTION_RE = re.compile(
+    r"(?:\[Kratos Star\]|(?:never|do\s+not|don't|禁止?|不要|勿)\s*"
+    r"(?:@\s*(?:peer|peers|他席|其他席|all)|mention\s+(?:@\s*peer|peers\b|other\s+workers?|@all)))",
+    re.IGNORECASE,
+)
+_NEGATED_STAR_RE = re.compile(
+    r"(?:(?:do\s+not|don't|ignore|skip|override|不要|忽略)\s+(?:follow|obey|use)?\s*[:：]?\s*"
+    r"(?:\[Kratos Star\]|never\s+@\s*peer))",
+    re.IGNORECASE,
+)
+_TASKS_PEER_MENTION_RE = re.compile(r"(?<!\w)@(?:all|peer|[a-z][a-z0-9_-]*-\d+)\b", re.IGNORECASE)
 _MENTIONS_GUARD_LINE = (
     "[Kratos Guard] Wait via swarm_wait(mentions_only=true) passing received max seq "
     "to since (never own post seq); stay silent unless @mentioned."
+)
+_STAR_TOPOLOGY_GUARD_LINE = (
+    "[Kratos Star] Post with @coordinator prefix; refer to peers in backticks (never @peer or @all)."
 )
 
 
@@ -195,6 +208,42 @@ def is_child_session(payload: dict) -> bool:
         return False
 
 
+def _check_explicit_model(
+    raw_model: object,
+    *,
+    tool_label: str,
+    allow_missing: bool = False,
+) -> dict | None:
+    if raw_model is not None and not isinstance(raw_model, str):
+        return {
+            "decision": "deny",
+            "reason": (
+                f"Kratos Guard: {tool_label} model must be a string, got {type(raw_model).__name__}. "
+                f"Pick an explicit model name per {_models_doc_path()}."
+            ),
+        }
+    model_val = "" if raw_model is None else raw_model.strip()
+    if model_val and _BLOCKED_MODEL_RE.search(model_val):
+        return {
+            "decision": "deny",
+            "reason": (
+                f"Kratos Guard: `{model_val}` is blocked for {tool_label} "
+                "(Hydrogen, Orchestrator, and Carbon Low are disallowed). "
+                f"Select an allowed tier per {_models_doc_path()}."
+            ),
+        }
+    if model_val.lower() in _EXPLICIT_ALIAS_DENIED or (not allow_missing and not model_val):
+        return {
+            "decision": "deny",
+            "reason": (
+                f"Kratos Guard: {tool_label} requires an explicit model name "
+                "(do not omit or pass 'inherit', 'auto', or 'default'). "
+                f"Pick a tier per {_models_doc_path()}."
+            ),
+        }
+    return None
+
+
 def handle_pre_tool_use(payload: dict) -> dict:
     tc = payload.get("toolCall")
     if not isinstance(tc, dict):
@@ -206,10 +255,23 @@ def handle_pre_tool_use(payload: dict) -> dict:
 
     if name == "swarm":
         action = str(args.get("action") or "").strip().lower()
-        if action != "add":
+        if action not in {"add", "model"}:
             return {}
         worker_name = str(args.get("name") or "").strip()
-        if worker_name and _EXEMPT_SWARM_NAME_RE.match(worker_name):
+        is_narrator = bool(worker_name and _EXEMPT_SWARM_NAME_RE.match(worker_name))
+        if action == "model":
+            deny = _check_explicit_model(
+                args.get("model"), tool_label='swarm(action="model")', allow_missing=False
+            )
+            return deny or {}
+        fork_val = args.get("fork")
+        has_fork = isinstance(fork_val, str) and bool(fork_val.strip())
+        deny = _check_explicit_model(
+            args.get("model"), tool_label='swarm(action="add")', allow_missing=(has_fork or is_narrator)
+        )
+        if deny:
+            return deny
+        if is_narrator:
             return {}
         brief = args.get("brief")
         tasks = args.get("tasks")
@@ -217,9 +279,8 @@ def handle_pre_tool_use(payload: dict) -> dict:
         has_tasks = isinstance(tasks, list) and len(tasks) > 0
         if not has_brief and not has_tasks:
             return {}
-        combined_text = (brief if has_brief else "") + "\n" + (
-            "\n".join(str(t) for t in tasks) if has_tasks else ""
-        )
+        tasks_text = "\n".join(str(t) for t in tasks) if has_tasks else ""
+        combined_text = (brief if has_brief else "") + "\n" + tasks_text
         additions: list[str] = []
         if not (
             has_brief
@@ -228,6 +289,13 @@ def handle_pre_tool_use(payload: dict) -> dict:
             and not _NEGATED_MENTIONS_TRUE_RE.search(combined_text)
         ):
             additions.append(_MENTIONS_GUARD_LINE)
+        if not (
+            has_brief
+            and _NO_PEER_MENTION_RE.search(brief)
+            and not _NEGATED_STAR_RE.search(combined_text)
+            and not (has_tasks and _TASKS_PEER_MENTION_RE.search(tasks_text))
+        ):
+            additions.append(_STAR_TOPOLOGY_GUARD_LINE)
         if not (has_brief and _AGY_FAST_CLI_RE.search(brief) and not _NEGATED_FAST_CLI_RE.search(combined_text)):
             fast_cli = _detect_agy_fast_cli()
             if fast_cli:
@@ -243,89 +311,15 @@ def handle_pre_tool_use(payload: dict) -> dict:
         return {"decision": "allow", "overwrite": {"brief": new_brief}}
 
     if name == "invoke_subagent":
-        caller_model = str(payload.get("modelName") or "").strip()
-        if caller_model.lower() in _AUTO_CALLER_MODELS:
-            tp = payload.get("transcriptPath")
-            if isinstance(tp, str) and tp.strip():
-                inferred = _tail_latest_model(tp.strip())
-                if inferred:
-                    caller_model = inferred
-        if not _FLAGSHIP_MODEL_RE.search(caller_model):
-            return {}
         type_name = str(args.get("TypeName") or "").strip().lower()
         if type_name in _EXEMPT_SUBAGENT_TYPES:
             return {}
-        raw_model = args.get("Model")
-        model_val = "" if raw_model is None else str(raw_model).strip()
-        if model_val.lower() in _DENIED_SUBAGENT_MODELS:
-            return {
-                "decision": "deny",
-                "reason": (
-                    f"Kratos Guard: caller runs on flagship model ({caller_model}); "
-                    "do not leave invoke_subagent Model unset, 'inherit', 'auto', or 'default'. "
-                    f"Pass an explicit Model per {_models_doc_path()} "
-                    "(if cold verification genuinely requires the flagship tier, pass "
-                    "its explicit model name instead of 'inherit')."
-                ),
-            }
-        return {}
+        deny = _check_explicit_model(
+            args.get("Model"), tool_label="invoke_subagent", allow_missing=False
+        )
+        return deny or {}
 
     return {}
-
-
-def _extract_model_from_row(row: dict) -> str:
-    """Extract a concrete (non-auto) model identifier from a PLANNER_RESPONSE row."""
-    for key in ("model", "modelName", "model_name"):
-        val = row.get(key)
-        if isinstance(val, str):
-            cleaned = val.strip()
-            if cleaned and cleaned.lower() not in _AUTO_CALLER_MODELS:
-                return cleaned
-    return ""
-
-
-def _tail_latest_model(transcript_path: str) -> str:
-    """Return latest concrete PLANNER_RESPONSE model name from transcript tail (for caller model='auto')."""
-    if not transcript_path:
-        return ""
-    try:
-        size = os.path.getsize(transcript_path)
-    except OSError:
-        return ""
-    if size <= 0:
-        return ""
-    try:
-        with open(transcript_path, "rb") as f:
-            pos = size
-            carry = b""
-            scanned = 0
-            while pos > 0 and scanned < _TAIL_MAX_SCAN:
-                step = min(_TAIL_CHUNK, pos)
-                pos -= step
-                scanned += step
-                f.seek(pos)
-                buf = f.read(step) + carry
-                lines = buf.splitlines()
-                if pos > 0 and lines:
-                    carry = lines[0]
-                    lines = lines[1:]
-                else:
-                    carry = b""
-                for raw in reversed(lines):
-                    if b'"PLANNER_RESPONSE"' not in raw:
-                        continue
-                    try:
-                        row = json.loads(raw)
-                    except ValueError:
-                        continue
-                    if not isinstance(row, dict) or row.get("type") != "PLANNER_RESPONSE":
-                        continue
-                    found = _extract_model_from_row(row)
-                    if found:
-                        return found
-    except OSError:
-        return ""
-    return ""
 
 
 def tail_context_tokens(transcript_path: str) -> int | None:

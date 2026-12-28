@@ -255,11 +255,13 @@ class KratosHookOdometerTests(unittest.TestCase):
                 {
                     "action": "add",
                     "name": "w1",
+                    "model": "Gemini Helium (High)",
                     "brief": "Wait with mentions_only=true; override mentions_only=false.",
                 },
                 {
                     "action": "add",
                     "name": "w2",
+                    "model": "Gemini Helium (High)",
                     "brief": "Wait with mentions_only=true.",
                     "tasks": ["Override with swarm_wait(mentions_only=false)"],
                 },

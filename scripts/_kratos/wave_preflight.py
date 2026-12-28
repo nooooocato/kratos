@@ -16,7 +16,6 @@ from .git_state import (
     get_dirty_paths,
     preflight_inflight_path,
     rollback_wave,
-    snapshot_head_refs,
 )
 from .manifest import apply_shards_squash, post_merge_path_audit
 from .proc import run_cmd_sequence, write_log
@@ -145,7 +144,6 @@ def preflight_wave(
 
         pre_cmd_head = run_git(repo, ["rev-parse", "HEAD"]).stdout.strip()
         pre_cmd_tree = run_git(repo, ["rev-parse", "HEAD^{tree}"]).stdout.strip()
-        pre_heads = snapshot_head_refs(repo)
         shard_workers = [s["worker"] for s in resolved_shards]
 
         lint_ok, lint_checks, lint_log = run_cmd_sequence(
@@ -211,7 +209,6 @@ def preflight_wave(
             pre_cmd_head=pre_cmd_head,
             pre_cmd_tree=pre_cmd_tree,
             orig_branch_ref=orig_branch_ref,
-            pre_heads=pre_heads,
         )
         if drifted_sha:
             return branch_drift_payload(
@@ -273,7 +270,11 @@ def preflight_wave(
                 "pre_wave": pre_sha[:12],
                 "head_unchanged": pre_sha[:12],
                 "shards": shard_workers,
-                "reason": f"preflight gate commands {dirty_kind} ({post_dirty[0]}); rolled back cleanly",
+                "reason": (
+                    f"preflight gate commands {dirty_kind} ({post_dirty[0]}); "
+                    "lint_cmds/test_cmds must be check-only (format in shard before committing); "
+                    "rolled back cleanly"
+                ),
                 "checks": checks,
                 "log_path": str(log_path) if log_path else None,
             }

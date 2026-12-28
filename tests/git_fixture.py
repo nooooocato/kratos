@@ -114,6 +114,7 @@ def run_ctl(repo: Path, *extra: str) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        env=clean_git_env(),
         check=False,
     )
 
@@ -124,6 +125,7 @@ def run_scope(repo: Path, *extra: str) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        env=clean_git_env(),
         check=False,
     )
 
@@ -134,6 +136,7 @@ def run_radar(repo: Path, *extra: str) -> subprocess.CompletedProcess[str]:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        env=clean_git_env(),
         check=False,
     )
 
@@ -144,6 +147,7 @@ def run_cli(script: Path, repo: Path, *extra: str) -> subprocess.CompletedProces
         capture_output=True,
         text=True,
         encoding="utf-8",
+        env=clean_git_env(),
         check=False,
     )
 

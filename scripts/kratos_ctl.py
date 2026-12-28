@@ -47,7 +47,6 @@ from _kratos.git_state import (  # noqa: E402, F401
     prune_pending_red_refs_for_pre_wave,
     reattach_branch_if_needed,
     rollback_wave,
-    snapshot_head_refs,
     wave_inflight_path,
 )
 from _kratos.manifest import (  # noqa: E402, F401
@@ -223,7 +222,6 @@ def merge_wave(
         if pre_cmd_tree_proc.returncode != 0:
             raise RuntimeError(f"failed to read merged tree OID: {pre_cmd_tree_proc.stderr.strip()}")
         pre_cmd_tree = pre_cmd_tree_proc.stdout.strip()
-        pre_heads = snapshot_head_refs(repo)
 
         lint_ok, lint_checks, lint_log = run_cmd_sequence(
             repo,
@@ -255,7 +253,6 @@ def merge_wave(
             pre_cmd_head=pre_cmd_head,
             pre_cmd_tree=pre_cmd_tree,
             orig_branch_ref=orig_branch_ref,
-            pre_heads=pre_heads,
         )
         if drifted_sha:
             return branch_drift_payload(
@@ -306,7 +303,12 @@ def merge_wave(
                 "wave": wave,
                 "status": "BOUNCE",
                 "pre_wave": pre_sha[:12],
-                "reason": f"gate commands left dirty worktree ({post_dirty[0]}); rolled back cleanly",
+                "reason": (
+                    f"gate commands left dirty worktree ({post_dirty[0]}); "
+                    "lint_cmds/test_cmds must be check-only (format in shard before committing); "
+                    "rolled back cleanly"
+                ),
+                "checks": checks,
                 "log_path": str(log_path) if log_path else None,
             }
 

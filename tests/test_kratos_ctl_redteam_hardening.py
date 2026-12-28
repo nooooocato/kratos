@@ -107,6 +107,79 @@ class KratosCtlRedteamHardeningTests(unittest.TestCase):
             self.assertEqual(run_git(repo, "rev-parse", "--abbrev-ref", "HEAD"), orig_branch)
             self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre)
 
+            # Issue #5 regression: sibling share worktree creating/updating/deleting another branch mid-gate MUST NOT false-BOUNCE
+            peer_wt = root / "peer_wt"
+            run_git(repo, "worktree", "add", "-b", "swarm-peer-1", str(peer_wt), pre)
+            peer_cmd = (
+                f'"{sys.executable}" -B -S -c "'
+                "import pathlib, subprocess; "
+                f"p = pathlib.Path({str(peer_wt)!r}); "
+                "(p / 'peer.txt').write_text('ok\\n', encoding='utf-8'); "
+                "subprocess.run(['git', 'add', 'peer.txt'], cwd=p, check=True); "
+                "subprocess.run(['git', '-c', 'commit.gpgsign=false', 'commit', '-m', 'peer'], cwd=p, check=True)"
+                '"'
+            )
+            p_peer = run_ctl(
+                repo, "preflight", "--wave", "green", "--manifest", str(m_good), "--test-cmd", peer_cmd, "--json"
+            )
+            self.assertEqual(p_peer.returncode, 0, p_peer.stdout + p_peer.stderr)
+            self.assertEqual(json.loads(p_peer.stdout)["status"], "PREFLIGHT_PASS")
+            run_git(repo, "worktree", "remove", "--force", str(peer_wt))
+            run_git(repo, "branch", "-D", "swarm-peer-1")
+
+            # Issue #11 regression: post_dirty BOUNCE emits self-explaining check-only formatting hint & checks field
+            dirty_cmd = (
+                f'"{sys.executable}" -B -S -c "'
+                "import pathlib; pathlib.Path('src/a.py').write_text('def fa(): return 7  # formatted\\n', encoding='utf-8')"
+                '"'
+            )
+            p_dirty = run_ctl(
+                repo, "merge-wave", "--wave", "green", "--manifest", str(m_good), "--test-cmd", dirty_cmd, "--json"
+            )
+            self.assertEqual(p_dirty.returncode, 2, p_dirty.stdout + p_dirty.stderr)
+            dirty_payload = json.loads(p_dirty.stdout)
+            self.assertIn("check-only", dirty_payload["reason"])
+            self.assertIn("checks", dirty_payload)
+            self.assertEqual(run_git(repo, "rev-parse", "HEAD"), pre)
+
+            # Red-team P1 #7 & P2 #8 regressions:
+            # (a) gate checking out orig_branch & committing MUST preserve drifted branch on BLOCKED
+            drift_cmd = (
+                f'"{sys.executable}" -B -S -c "'
+                "import pathlib, subprocess; "
+                f"subprocess.run(['git', 'checkout', {orig_branch!r}], check=True); "
+                "pathlib.Path('drifted.txt').write_text('keep\\n', encoding='utf-8'); "
+                "subprocess.run(['git', 'add', 'drifted.txt'], check=True); "
+                "subprocess.run(['git', '-c', 'commit.gpgsign=false', 'commit', '-m', 'drift'], check=True)"
+                '"'
+            )
+            p_drift = run_ctl(
+                repo, "preflight", "--wave", "green", "--manifest", str(m_good), "--test-cmd", drift_cmd, "--json"
+            )
+            self.assertEqual(p_drift.returncode, 2, p_drift.stdout + p_drift.stderr)
+            drift_data = json.loads(p_drift.stdout)
+            self.assertEqual(drift_data["status"], "BLOCKED")
+            self.assertEqual(run_git(repo, "rev-parse", f"refs/heads/{orig_branch}"), drift_data["branch_drifted_full"])
+            # Reset repo back to pre for subsequent test steps
+            run_git(repo, "reset", "--hard", pre)
+
+            # (b) gate turning orig_branch_ref into symref MUST BOUNCE cleanly (rc=2, not rc=1 crash)
+            run_git(repo, "branch", "sym-target", pre)
+            sym_cmd = (
+                f'"{sys.executable}" -B -S -c "'
+                "import subprocess; "
+                f"subprocess.run(['git', 'symbolic-ref', 'refs/heads/{orig_branch}', 'refs/heads/sym-target'], check=True)"
+                '"'
+            )
+            p_sym = run_ctl(
+                repo, "preflight", "--wave", "green", "--manifest", str(m_good), "--test-cmd", sym_cmd, "--json"
+            )
+            self.assertEqual(p_sym.returncode, 2, p_sym.stdout + p_sym.stderr)
+            self.assertIn("symbolic ref", json.loads(p_sym.stdout)["reason"])
+            run_git(repo, "update-ref", "--no-deref", f"refs/heads/{orig_branch}", pre)
+            run_git(repo, "symbolic-ref", "HEAD", f"refs/heads/{orig_branch}")
+            run_git(repo, "branch", "-D", "sym-target")
+
             # C2: simulated SIGKILL mid-merge-wave leaves wave-inflight.json + detached HEAD without moving orig_branch
             run_git(repo, "checkout", "--detach", pre)
             w_inf = repo / ".work" / "integrator" / "wave-inflight.json"

@@ -15,7 +15,7 @@ description: >-
    - 拍板前严禁改仓库文件（落盘前核 `git status`）；由主持人定死唯一绝对 `<SCRATCH_DIR>`（`q-*` 另给独立隔离目录）。
    - 派辩论席（R0–R2）前**原样注入 `<plugin_dir>/references/specialists/council-rules.md` 的 `§1`**；派 `q-*` 追问子代理前**仅注入 `§2` 与仓库只读/脚本超时基线**（不灌 `§1` 看板规则）；需跑命令或写仓外的席位须派具执行权限代理。
 3. **开席前一次对齐议题、通道与模型**：先将带倾向提问改写为中性权衡题（可轻量只读摸底），并实查通道与真实可用模型：
-   - **通道优先级**：宿主具 `swarm` 且未禁用时，先只读调用 `swarm(action="status")` 与 `swarm(action="models", all=true)` 实查全量可用模型。若无未清场开发蜂群且无前场看板污染，获确认后用 `swarm(action="title")` 与 `swarm(action="add")` 开席（全席仓库只读、`workspace: "inherit"`、**禁传 `fork`**、席名加 `<cid>-*` 前缀、免挂 `monitor`/`narrator`）；否则改走并行 `invoke_subagent`（或新开会话）→ 单代理回退。
+   - **通道优先级**：宿主具 `swarm` 且未禁用时，先只读调用 `swarm(action="status")` 与 `swarm(action="models", all=true)` 实查全量可用模型。若无未清场开发蜂群且无前场看板污染，获确认后用 `swarm(action="title")` 与 `swarm(action="add")` 开席（全席仓库只读、`workspace: "inherit"`、**禁传 `fork`**、席名加 `<cid>-*` 前缀、免挂 `narrator`）；否则改走并行 `invoke_subagent`（或新开会话）→ 单代理回退。
    - **一次确认防暗烧额度**：派任何 R0/辩论席前，**一轮亮明**中性分叉（≤2 项）、拟用通道、拟派 `席位 → 模型×档位`（含独立伙伴额度提示）与可用/缺额清单，获确认后再开席。仅当同时满足「议题 ≤2 分叉 + `/swarm` 已开或已获同意 + 已明示完整配席或默认直开（**硬锁仅 Gemini 情景 B**）」才可免此轮；凡拟动 Claude、缺额、陌生模型或被迫降级一律不可免，禁静默降档或臆造替代。
 
 ## 席位与配席原则
