@@ -36,10 +36,11 @@ _MODULE_PRIORITY_PREFIXES: tuple[tuple[str, int], ...] = (
     ("test_verify_scope_locked", 2),
     ("test_verify_scope", 3),
     ("test_drift_radar", 4),
-    ("test_protocol_gates", 5),
-    ("test_kratos_hook", 6),
-    ("test_plugin_hygiene", 7),
-    ("test_run_tests", 8),
+    ("test_submit_feedback", 5),
+    ("test_protocol_gates", 6),
+    ("test_kratos_hook", 7),
+    ("test_plugin_hygiene", 8),
+    ("test_run_tests", 9),
 )
 
 _HEAVY_METHOD_PREFIXES: tuple[str, ...] = (
