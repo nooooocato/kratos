@@ -88,8 +88,8 @@ ALLOWED_SKILL_CYCLES: frozenset[frozenset[str]] = frozenset(
 
 # Normalized (whitespace-collapsed, newline-free) char budget across reachable DOC_DIRS docs
 # (includes frontmatter & fenced code blocks so neither can hide token bloat).
-DOC_CHAR_WATERMARK = 60_000
-MAX_REACHABLE_DOC_CHARS = 62_000
+DOC_CHAR_WATERMARK = 54_000
+MAX_REACHABLE_DOC_CHARS = 56_000
 
 _HOOK_SCRIPT_REF_RE = re.compile(
     r"""(?:^|[\s"'=;|&(])(?:\.[\\/]|(?:\$\{?PLUGIN_ROOT\}?|%PLUGIN_ROOT%)[\\/])?hooks[\\/]([A-Za-z0-9_./\\\-]+)"""

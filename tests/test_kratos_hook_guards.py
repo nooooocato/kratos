@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re as _re
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -215,6 +216,7 @@ class KratosHookGuardTests(unittest.TestCase):
                 self.assertIn("[Kratos Star]", out_both["overwrite"]["brief"])
                 self.assertIn("[Kratos Fast-CLI]", out_both["overwrite"]["brief"])
                 self.assertIn("agy-fast-mcp --cli", out_both["overwrite"]["brief"])
+                self.assertIn("search --path <dir> --text <q>", out_both["overwrite"]["brief"])
 
                 out_fast_only = mod.dispatch({
                     "hookEventName": "PreToolUse",
@@ -442,7 +444,10 @@ class KratosHookGuardTests(unittest.TestCase):
                 "artifactDirectoryPath": str(root / "art350"),
             })
             self.assertEqual(rc_350, 0)
-            self.assertIn("even under /goal", out_350["injectSteps"][0]["systemMessage"]["systemMessage"])
+            sm_350 = out_350["injectSteps"][0]["systemMessage"]
+            self.assertIn("even under /goal", sm_350["systemMessage"])
+            self.assertNotIn("finish the current Track", sm_350["systemMessage"])
+            self.assertNotIn("Finish the current milestone/Track", sm_350["metadata"]["user_markdown"])
 
     def test_explicit_model_blacklist_fork_and_swarm_model_switch_guards(self) -> None:
         mod = load_hook_module("kratos_hook_subagent_mod")
@@ -501,7 +506,7 @@ class KratosHookGuardTests(unittest.TestCase):
                         })
                         self.assertEqual(out_sw.get("decision"), "deny", (sw_act, caller, bad_model))
 
-            # Blocked literal blacklist (Hydrogen / Orchestrator / Carbon Low incl. snake_case & newline) denied across invoke_subagent, swarm add|model, fork, and narrator
+            # Blocked literal blacklist (Hydrogen / Orchestrator / Neon·Helium·Carbon Low / Helium Medium) denied across all tool paths
             for blocked in (
                 "Gemini Hydrogen (High)",
                 "gemini-4-hydrogen-high",
@@ -513,6 +518,19 @@ class KratosHookGuardTests(unittest.TestCase):
                 "carbon_low",
                 "Carbon4Low",
                 "Carbon\nLow",
+                "Gemini Neon (Low)",
+                "gemini-4-neon-low",
+                "Gemini Helium (Low)",
+                "gemini-helium-low",
+                "Gemini Helium (Medium)",
+                "Gemini Helium (Med)",
+                "gemini-4-helium-tiered-medium",
+                "gemini-4-helium-experimental-preview-medium",
+                "Gemini Helium" + " " * 25 + "(Low)",
+                "low-helium",
+                "Claude Sonnet 5.5 (Low)",
+                "Claude Sonnet 5.5 (Medium)",
+                "Claude Opus 5.5 (Low)",
             ):
                 for tc in (
                     {"name": "invoke_subagent", "args": {"TypeName": "self", "Model": blocked}},
@@ -525,11 +543,13 @@ class KratosHookGuardTests(unittest.TestCase):
                     out_b = mod.dispatch({"hookEventName": "PreToolUse", "cwd": str(ws), "toolCall": tc})
                     self.assertEqual(out_b.get("decision"), "deny", (blocked, tc))
 
-            # P1 regressions: fork + explicit alias denied; narrator action=model missing model denied; non-string model denied
+            # P1 regressions: fork/narrator explicit empty/alias denied; narrator action=model missing model denied; non-string model denied
             for bad_tc in (
                 {"name": "swarm", "args": {"action": "add", "name": "w1", "fork": "coordinator", "model": "inherit", "brief": "Do X."}},
                 {"name": "swarm", "args": {"action": "add", "name": "w1", "fork": "coordinator", "model": "auto", "brief": "Do X."}},
+                {"name": "swarm", "args": {"action": "add", "name": "w1", "fork": "coordinator", "model": "   ", "brief": "Do X."}},
                 {"name": "swarm", "args": {"action": "add", "name": "narrator", "model": "inherit", "brief": "Overview."}},
+                {"name": "swarm", "args": {"action": "add", "name": "narrator-9", "model": "", "brief": "Overview."}},
                 {"name": "swarm", "args": {"action": "model", "name": "narrator"}},
                 {"name": "invoke_subagent", "args": {"TypeName": "self", "Model": False}},
                 {"name": "invoke_subagent", "args": {"TypeName": "self", "Model": 0}},
@@ -562,15 +582,112 @@ class KratosHookGuardTests(unittest.TestCase):
                 })
                 self.assertEqual(out_zh, {})
 
-            # Allowed tiers (incl. Carbon Medium/High, Neon High/XHigh, Helium High/XHigh, aliases) pass; image-generator exempt
+            # Short/ambiguous aliases (flash/flash_lite/pro/fast/lite/sonnet/opus) MUST be denied on non-browser tools & swarm
+            for short_alias in (
+                "flash",
+                "flash_lite",
+                "flash-lite",
+                "flash lite",
+                "gemini-flash",
+                "gemini  flash",
+                "Gemini (Flash)",
+                "gemini-2.5-flash",
+                "gemini-2.0-flash-lite",
+                "gemini-flash-lite",
+                "gemini-pro",
+                "gemini-2.5-pro",
+                "pro",
+                "fast",
+                "lite",
+                "sonnet",
+                "opus",
+                "haiku",
+                "claude-sonnet",
+                "claude-3-5-sonnet",
+                "Claude Sonnet 5.5",
+                "claude-sonnet-5.5",
+                "claude-opus",
+                "claude-haiku",
+                "gemini",
+                "claude",
+                "helium",
+                "Gemini Helium",
+                "Gemini 4 Helium",
+                "gemini-4-helium",
+                "Gemini Helium (Default)",
+            ):
+                for tc in (
+                    {"name": "invoke_subagent", "args": {"TypeName": "self", "Model": short_alias}},
+                    {"name": "invoke_subagent", "args": {"TypeName": "research", "Model": short_alias}},
+                    {"name": "swarm", "args": {"action": "add", "name": "w1", "model": short_alias, "brief": "Do X."}},
+                    {"name": "swarm", "args": {"action": "add", "name": "w1", "fork": "coordinator", "model": short_alias, "brief": "Do X."}},
+                    {"name": "swarm", "args": {"action": "add", "name": "narrator", "model": short_alias, "brief": "Overview."}},
+                    {"name": "swarm", "args": {"action": "model", "name": "w1", "model": short_alias}},
+                ):
+                    out_sa = mod.dispatch({"hookEventName": "PreToolUse", "cwd": str(ws), "toolCall": tc})
+                    self.assertEqual(out_sa.get("decision"), "deny", (short_alias, tc))
+
+            # Red-team R2: 140KB model string must be rejected in linear time (no ReDoS)
+            t0 = time.monotonic()
+            out_huge = mod.dispatch({
+                "hookEventName": "PreToolUse",
+                "cwd": str(ws),
+                "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "self", "Model": "helium " * 20000}},
+            })
+            self.assertEqual(out_huge.get("decision"), "deny")
+            self.assertLess(time.monotonic() - t0, 1.0)
+            t1 = time.monotonic()
+            self.assertIsNone(mod._BLOCKED_MODEL_RE.search("helium " * 20000))
+            self.assertLess(time.monotonic() - t1, 1.0)
+
+            # browser subagent exempts ONLY exact host default `flash` (and still allows explicit tiers, blocks aliases/banned tiers)
+            self.assertEqual(
+                mod.dispatch({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "browser", "Model": "flash"}},
+                }),
+                {},
+            )
+            self.assertEqual(
+                mod.dispatch({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "browser", "Model": "Gemini Helium (High)"}},
+                }),
+                {},
+            )
+            for bad_browser in (None, "", "inherit", "pro", "flash_lite", "fast"):
+                b_args = {"TypeName": "browser"}
+                if bad_browser is not None:
+                    b_args["Model"] = bad_browser
+                out_bb = mod.dispatch({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "toolCall": {"name": "invoke_subagent", "args": b_args},
+                })
+                self.assertEqual(out_bb.get("decision"), "deny", bad_browser)
+                self.assertIn('Model="flash"', out_bb.get("reason", ""), bad_browser)
+            for banned_browser in ("Gemini Hydrogen (High)", "Gemini Helium (Medium)", "Gemini Neon (Low)"):
+                out_bn = mod.dispatch({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "toolCall": {"name": "invoke_subagent", "args": {"TypeName": "browser", "Model": banned_browser}},
+                })
+                self.assertEqual(out_bn.get("decision"), "deny", banned_browser)
+
+            # Allowed explicit tiers (incl. Neon Medium/High/XHigh, Helium High/XHigh, Carbon Medium/High, Claude High) pass
             for allowed in (
                 "Gemini Helium (High)",
+                "Gemini Helium (XHigh)",
+                "Gemini Neon (Medium)",
                 "Gemini Neon (High)",
                 "Gemini Neon (XHigh)",
                 "Gemini Carbon (Medium)",
                 "Gemini Carbon (High)",
-                "flash",
-                "pro",
+                "Claude Sonnet 5.5 (High)",
+                "Claude Opus 5.5 (Medium)",
+                "Claude Opus 5.5 (High)",
             ):
                 self.assertEqual(
                     mod.dispatch({
@@ -634,9 +751,18 @@ class KratosHookGuardTests(unittest.TestCase):
                 self.assertFalse(mod._BLOCKED_MODEL_RE.search(f"{model_name} (Medium)"), model_name)
                 self.assertFalse(mod._BLOCKED_MODEL_RE.search(f"{model_name} (High)"), model_name)
                 checked_blocked += 1
-            elif "Neon" in model_name or "Helium" in model_name:
+            elif "Neon" in model_name:
+                self.assertTrue(mod._BLOCKED_MODEL_RE.search(f"{model_name} (Low)"), model_name)
+                self.assertFalse(mod._BLOCKED_MODEL_RE.search(f"{model_name} (Medium)"), model_name)
                 self.assertFalse(mod._BLOCKED_MODEL_RE.search(f"{model_name} (High)"), model_name)
                 self.assertFalse(mod._BLOCKED_MODEL_RE.search(f"{model_name} (XHigh)"), model_name)
+                checked_blocked += 1
+            elif "Helium" in model_name:
+                self.assertTrue(mod._BLOCKED_MODEL_RE.search(f"{model_name} (Low)"), model_name)
+                self.assertTrue(mod._BLOCKED_MODEL_RE.search(f"{model_name} (Medium)"), model_name)
+                self.assertFalse(mod._BLOCKED_MODEL_RE.search(f"{model_name} (High)"), model_name)
+                self.assertFalse(mod._BLOCKED_MODEL_RE.search(f"{model_name} (XHigh)"), model_name)
+                checked_blocked += 1
         self.assertGreaterEqual(checked_blocked, 3)
 
 

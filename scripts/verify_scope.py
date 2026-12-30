@@ -12,6 +12,7 @@ prefix `re:` for regex):
   - `--locked-from <sha>`    Audit exact blob identity of files locked in a red-test commit (exit 2 on any edit)
   - `--locks-from-plan <p>`  Discover `[red_lock: <sha>]` anchors read-only from `plan.md` (repeatable)
   - `--ignore-glob <glob>`   Exclude generated/lock/trivial paths from scope lists (repeatable)
+  - `--review-fix`           Emit non-blocking `REFLOW_REQUIRED` advisory if fix commits/files exceed budget
 
 Exit codes:
   0 = CLEAN (active probes clean), FACTS_ONLY (no --guard or --assert+--test-glob ran), or --no-fail
@@ -133,6 +134,71 @@ def resolve_refs(repo: Path, base: str, head: str, worktree: bool) -> tuple[Path
     return repo_root, base_sha, head_sha
 
 
+def _resolve_exact_lock_shas(repo: Path, refs: list[str]) -> set[str]:
+    """Resolve commit refs to full 40-char lowercase SHAs (prevents symbolic prefix collisions)."""
+    out: set[str] = set()
+    for ref in refs:
+        if not ref:
+            continue
+        res = run_git(repo, ["rev-parse", "--verify", f"{ref}^{{commit}}"])
+        if res.returncode == 0:
+            sha = res.stdout.strip().lower()
+            if len(sha) == 40:
+                out.add(sha)
+    return out
+
+
+def _count_fix_commits(
+    repo: Path,
+    base_sha: str,
+    head_sha: str,
+    worktree: bool,
+    has_changes: bool,
+    *,
+    ignore_globs: list[str] | None = None,
+    locked_shas: set[str] | None = None,
+) -> int:
+    """Count code-fix commits in `base_sha..head_sha` (or 1/0 in `--worktree` mode).
+
+    Uses `--first-parent -m --no-renames` so mainline merge commits carrying code and
+    `git mv` into `kratos/` are accurately counted, while pure `kratos/` governance commits,
+    pure `--ignore-glob` commits, and exact registered `[red_lock]` commits are excluded.
+    """
+    if worktree:
+        return 1 if has_changes else 0
+    if base_sha == head_sha:
+        return 0
+    rev_arg = head_sha if base_sha == EMPTY_TREE_SHA else f"{base_sha}..{head_sha}"
+    res = run_git(
+        repo,
+        ["log", "--first-parent", "-m", "--no-renames", "--format=%x1e%H", "--name-only", "-z", rev_arg],
+    )
+    if res.returncode != 0:
+        return 0
+    exact_locks = {s.lower() for s in (locked_shas or set()) if len(s) == 40}
+    ign = ignore_globs or []
+    count = 0
+    for block in res.stdout.split("\x1e"):
+        if not block:
+            continue
+        parts = [p for p in block.split("\x00") if p]
+        if not parts:
+            continue
+        sha = parts[0].strip().lower()
+        if sha in exact_locks:
+            continue
+        files = [f.strip("\r\n").replace("\\", "/") for f in parts[1:] if f.strip("\r\n")]
+        if not files:
+            continue
+        has_code_file = any(
+            not f.startswith("kratos/") and not (ign and matches_any_glob(f, ign))
+            for f in files
+        )
+        if has_code_file:
+            count += 1
+    return count
+
+
 def analyze(
     repo: Path,
     base_sha: str,
@@ -151,6 +217,9 @@ def analyze(
     *,
     ignore_inflight_markers: set[str] | None = None,
     ignore_work_untracked: bool = False,
+    review_fix: bool = False,
+    max_fix_commits: int = 2,
+    max_fix_files: int = 10,
 ) -> dict:
     (
         status_by_file,
@@ -279,6 +348,40 @@ def analyze(
     )
     red_flags.extend(locked_flags)
 
+    reflow_notices: list[dict] = []
+    fix_commits: int | None = None
+    if review_fix:
+        fix_commits = _count_fix_commits(
+            repo,
+            base_sha,
+            head_sha,
+            worktree,
+            bool(status_by_file),
+            ignore_globs=ignore_globs,
+            locked_shas=_resolve_exact_lock_shas(repo, merged_lock_refs),
+        )
+        changed_n = len(status_by_file)
+        reasons: list[str] = []
+        if fix_commits > max_fix_commits:
+            reasons.append(f"commits={fix_commits} > {max_fix_commits}")
+        if changed_n > max_fix_files:
+            reasons.append(f"files={changed_n} > {max_fix_files}")
+        if reasons:
+            reflow_notices.append(
+                {
+                    "type": "REFLOW_REQUIRED",
+                    "commits": fix_commits,
+                    "max_fix_commits": max_fix_commits,
+                    "files": changed_n,
+                    "max_fix_files": max_fix_files,
+                    "detail": (
+                        f"Review Fixes exceeded budget ({', '.join(reasons)}); "
+                        "consider returning to `kratos-work` or opening a follow-up Track "
+                        "instead of stacking ad-hoc review patches."
+                    ),
+                }
+            )
+
     has_scanned = bool(status_by_file)
     assert_probe_unsatisfied = bool(assert_matchers) and audited_text_test_files == 0
     active_audit_probes = not assert_probe_unsatisfied and (
@@ -322,6 +425,9 @@ def analyze(
             "max_lines": max_lines,
             "no_fail": no_fail,
             "worktree": worktree,
+            "review_fix": review_fix,
+            "max_fix_commits": max_fix_commits,
+            "max_fix_files": max_fix_files,
         },
         "extensions": dict(ext_counts.most_common()),
         "counts": {
@@ -335,6 +441,8 @@ def analyze(
             "assertions_added": total_assert_added,
             "assertions_removed": total_assert_removed,
             "protocol_gate_upgrades": len(gate_upgrades),
+            "reflow_notices": len(reflow_notices),
+            **({"fix_commits": fix_commits} if fix_commits is not None else {}),
             "red_flags": len(red_flags),
         },
         "files": all_files,
@@ -347,6 +455,7 @@ def analyze(
         "oversized_files": oversized_files,
         "protocol_gates": head_gates,
         "protocol_gate_upgrades": gate_upgrades,
+        "reflow_notices": reflow_notices,
         "hints": hints,
     }
 
@@ -377,7 +486,13 @@ def render_text(report: dict, top_n: int = 15) -> str:
         ),
     ]
     up_n = c.get("protocol_gate_upgrades", len(report.get("protocol_gate_upgrades", [])))
-    up_suffix = f"; +{up_n} PROTOCOL_GATE_UPGRADED (inspect)" if up_n else ""
+    rf_n = c.get("reflow_notices", len(report.get("reflow_notices", [])))
+    suffix_parts: list[str] = []
+    if up_n:
+        suffix_parts.append(f"+{up_n} PROTOCOL_GATE_UPGRADED (inspect)")
+    if rf_n:
+        suffix_parts.append(f"+{rf_n} REFLOW_REQUIRED (advisory)")
+    up_suffix = f"; {'; '.join(suffix_parts)}" if suffix_parts else ""
     if report["status"] == "ATTENTION":
         if p["no_fail"]:
             lines.append(
@@ -418,6 +533,13 @@ def render_text(report: dict, top_n: int = 15) -> str:
             lines.append(f"  - [{up['type']}] {up['detail']}")
         if len(report["protocol_gate_upgrades"]) > top_n:
             lines.append(f"  - ... +{len(report['protocol_gate_upgrades']) - top_n} more (use `--json`)")
+
+    if report.get("reflow_notices"):
+        lines.append(
+            "- Review-fix reflow advisory (non-blocking — consider returning to kratos-work or opening a follow-up Track):"
+        )
+        for rn in report["reflow_notices"]:
+            lines.append(f"  - [{rn['type']}] {rn['detail']}")
 
     by_rel = {f["file"]: f for f in report["files"]}
 
@@ -542,6 +664,23 @@ def main() -> int:
         help="Read-only discover `[red_lock: <sha>]` anchors from plan.md (repeatable); flags removed/malformed locks",
     )
     ap.add_argument("--max-lines", type=int, default=800, help="Oversized file threshold (0 disables; default: 800)")
+    ap.add_argument(
+        "--review-fix",
+        action="store_true",
+        help="Emit non-blocking REFLOW_REQUIRED advisory when Review Fixes exceed commit/file budget",
+    )
+    ap.add_argument(
+        "--max-fix-commits",
+        type=int,
+        default=2,
+        help="Max non-merge commits before REFLOW_REQUIRED advisory (with --review-fix; default: 2)",
+    )
+    ap.add_argument(
+        "--max-fix-files",
+        type=int,
+        default=10,
+        help="Max changed files before REFLOW_REQUIRED advisory (with --review-fix; default: 10)",
+    )
     ap.add_argument("--top", type=int, default=15, help="Max items per section in text mode (default: 15)")
     ap.add_argument("--no-hints", action="store_true", help="Suppress guidance hints when probes are omitted")
     ap.add_argument("--json", action="store_true", help="Emit machine-readable JSON output")
@@ -554,6 +693,14 @@ def main() -> int:
         if args.max_lines < 0:
             raise RuntimeError(
                 f"--max-lines must be >= 0 (got {args.max_lines}). Next: pass 0 to disable or a positive integer."
+            )
+        if args.max_fix_commits < 1:
+            raise RuntimeError(
+                f"--max-fix-commits must be >= 1 (got {args.max_fix_commits}). Next: pass a positive integer."
+            )
+        if args.max_fix_files < 1:
+            raise RuntimeError(
+                f"--max-fix-files must be >= 1 (got {args.max_fix_files}). Next: pass a positive integer."
             )
         interactive_m = [Matcher(p, "--interactive") for p in args.interactive]
         guard_m = [Matcher(p, "--guard") for p in args.guard]
@@ -574,6 +721,9 @@ def main() -> int:
             no_hints=args.no_hints,
             no_fail=args.no_fail,
             locks_from_plan=args.locks_from_plan,
+            review_fix=args.review_fix,
+            max_fix_commits=args.max_fix_commits,
+            max_fix_files=args.max_fix_files,
         )
     except Exception as exc:  # noqa: BLE001
         print(f"[verify_scope] error: {exc}", file=sys.stderr)

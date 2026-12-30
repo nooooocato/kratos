@@ -37,6 +37,7 @@ import urllib.request
 
 from _kratos.feedback_env import attach_env_line, build_env_fingerprint
 from _kratos.feedback_privacy import scan_privacy, scrub_secret
+from _kratos.feedback_telemetry import fetch_telemetry_summary, validate_telemetry_cid
 
 DEFAULT_REPO = "nooooocato/kratos"
 DEFAULT_API_BASE = "https://api.github.com"
@@ -465,15 +466,31 @@ def _safe_delete_temp_body(body_path: Path | None, workspace: Path) -> bool:
         return False
 
 
+class _FeedbackArgParser(argparse.ArgumentParser):
+    """Ensure CLI usage errors exit 1, never colliding with PRIVACY_BLOCKED exit 2."""
+
+    def error(self, message: str) -> None:
+        self.print_usage(sys.stderr)
+        print(f"[submit_feedback] invalid arguments: {message}", file=sys.stderr)
+        raise SystemExit(1)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _FeedbackArgParser(
         description="Deterministic privacy check & GitHub issue submitter for Kratos feedback."
     )
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="Run privacy gate + offline channel probe (read-only).")
     mode.add_argument("--submit", action="store_true", help="Re-run privacy gate and submit confirmed feedback.")
-    parser.add_argument("--title", required=True, help="Short anonymized issue title.")
-    parser.add_argument("--body-file", required=True, help="UTF-8 markdown body path, or `-` for stdin.")
+    mode.add_argument(
+        "--telemetry-summary",
+        dest="telemetry_cid",
+        metavar="UUID",
+        default=None,
+        help="Read-only numeric-only telemetry summary via local agy-telemetry (zero business fields).",
+    )
+    parser.add_argument("--title", default=None, help="Short anonymized issue title (required for --check/--submit).")
+    parser.add_argument("--body-file", default=None, help="UTF-8 markdown body path, or `-` for stdin (required for --check/--submit).")
     parser.add_argument("--anchor", default=None, help="Optional Kratos anchor prefix (e.g. kratos-work).")
     parser.add_argument("--conv-id", default=None, help="Optional conversation ID (stored as 8-hex prefix/hash).")
     parser.add_argument("--node", default=None, help="Machine tag override (default: ~/.config/kratos/feedback_node or short OS hostname; pass `anon` for hash).")
@@ -528,6 +545,12 @@ def _emit(payload: dict[str, object], *, as_json: bool) -> None:
         print(f"URL: {payload['url']}")
         print("HINT: For one-step submit next time, put a single-repo (`Issues: Read and write`) PAT on line 1 of `~/.config/kratos/feedback_token` (Windows: `$HOME\\.config\\kratos\\feedback_token`).")
         return
+    if status == "TELEMETRY_OK":
+        print(f"STATUS: TELEMETRY_OK | {payload['summary_line']}")
+        return
+    if status == "TELEMETRY_UNAVAILABLE":
+        print(f"STATUS: TELEMETRY_UNAVAILABLE | {payload.get('reason', 'local agy-telemetry unavailable')}")
+        return
     print(f"STATUS: ERROR | {payload.get('error', 'unknown error')}")
 
 
@@ -536,13 +559,30 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     token: str | None = None
     try:
+        plugin_root = Path(__file__).resolve().parent.parent
+        if args.telemetry_cid is not None:
+            validate_telemetry_cid(args.telemetry_cid)
+            summary = fetch_telemetry_summary(plugin_root, args.telemetry_cid)
+            if summary is None:
+                _emit(
+                    {
+                        "status": "TELEMETRY_UNAVAILABLE",
+                        "reason": "agy-telemetry not installed, timed out, or conversation not indexed",
+                    },
+                    as_json=args.as_json,
+                )
+                return 0
+            _emit({"status": "TELEMETRY_OK", **summary}, as_json=args.as_json)
+            return 0
+
+        if not args.title or not args.body_file:
+            raise ValueError("--title and --body-file are required with --check/--submit.")
         repo = resolve_target_repo(args.repo)
         workspace = Path(args.workspace)
         title = normalize_title(args.title, args.anchor)
         labels = normalize_labels(args.label, no_label=args.no_label)
         raw_body, body_path = _read_body(args.body_file)
         cleaned_body = clean_body_for_issue(raw_body)
-        plugin_root = Path(__file__).resolve().parent.parent
         env_line: str | None = None
         env_node_tag: str | None = None
         if not args.no_env:

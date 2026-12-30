@@ -7,16 +7,17 @@ Guards (active ONLY in workspaces containing `kratos/PROTOCOL.md`, strict fail-o
    `narrator` exempt), injects `swarm_wait(mentions_only=true)`, star-topology soft reminder,
    and local `agy-fast` CLI hint (hooks do not dispatch inside swarm workers).
 2. PreToolUse (`invoke_subagent`): enforces explicit `Model` + blocked-tier blacklist
-   (`image-generator` exempt; rejects unset/`inherit`/`auto`/`default`).
+   (`image-generator` exempt; `browser` allows host default `flash`; rejects unset/aliases).
 3. PreInvocation (root coordinator only): backward tail-read of `transcriptPath` with a
    `CHECKPOINT` compaction barrier and per-conversation hysteresis state file (`<150K`
-   reset, `250K` soft / `350K` strong reminders) to curb >250K cache-cliff re-billing.
+   reset, `250K` soft / `350K` strong / `>=420K` repeating `+30K` critical barrier).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -31,11 +32,18 @@ _TAIL_CHUNK = 65536
 _TAIL_MAX_SCAN = 2 * 1024 * 1024
 _CLEAR_BELOW_TOKENS = 150_000
 _THRESHOLDS_K: tuple[int, ...] = (250, 350)
+_CRITICAL_START_K = 420
+_CRITICAL_STEP_K = 30
+_CRITICAL_HYSTERESIS_K = _CRITICAL_STEP_K // 2
+_MAX_MODEL_NAME_CHARS = 128
 
 _EXEMPT_SWARM_NAME_RE = re.compile(r"^narrator(?:-\d+)?$", re.IGNORECASE)
 _BLOCKED_MODEL_RE = re.compile(
-    r"(?:(?<![A-Za-z])(?:hydrogen|orchestrator)(?![A-Za-z])|"
-    r"(?<![A-Za-z])carbon(?![A-Za-z])[\s\S]{0,20}(?<![A-Za-z])low(?![A-Za-z]))",
+    r"^(?:[\s\S]*?(?<![A-Za-z])(?:hydrogen|orchestrator)(?![A-Za-z])|"
+    r"(?=[\s\S]*?(?<![A-Za-z])(?:neon|helium|carbon|sonnet|opus)(?![A-Za-z]))"
+    r"(?=[\s\S]*?(?<![A-Za-z])low(?![A-Za-z]))|"
+    r"(?=[\s\S]*?(?<![A-Za-z])(?:helium|sonnet)(?![A-Za-z]))"
+    r"(?=[\s\S]*?(?<![A-Za-z])med(?:ium)?(?![A-Za-z])))",
     re.IGNORECASE,
 )
 _MENTIONS_ONLY_TRUE_RE = re.compile(
@@ -64,6 +72,16 @@ _NEGATED_FAST_CLI_RE = re.compile(
 _SAFE_CLI_PATH_RE = re.compile(r"^[A-Za-z0-9_./:@ +~\-]+$")
 _EXEMPT_SUBAGENT_TYPES = frozenset({"image-generator"})
 _EXPLICIT_ALIAS_DENIED = frozenset({"inherit", "auto", "default"})
+_INHERIT_TOKEN_RE = re.compile(r"(?<![A-Za-z])(?:inherit|auto|default)(?![A-Za-z])", re.IGNORECASE)
+_KNOWN_FAMILY_RE = re.compile(
+    r"(?<![A-Za-z])(?:gemini|claude|neon|helium|carbon|sonnet|opus|haiku)(?![A-Za-z])",
+    re.IGNORECASE,
+)
+_EXPLICIT_TIER_RE = re.compile(r"(?<![A-Za-z])(?:medium|med|high|xhigh)(?![A-Za-z])", re.IGNORECASE)
+_SHORT_ALIAS_DENIED_RE = re.compile(
+    r"^(?:\(?(?:flash(?:[-_ ]?lite)?|pro|lite|fast)\)?)$",
+    re.IGNORECASE,
+)
 _NO_PEER_MENTION_RE = re.compile(
     r"(?:\[Kratos Star\]|(?:never|do\s+not|don't|禁止?|不要|勿)\s*"
     r"(?:@\s*(?:peer|peers|他席|其他席|all)|mention\s+(?:@\s*peer|peers\b|other\s+workers?|@all)))",
@@ -102,7 +120,7 @@ def _detect_agy_fast_cli() -> str:
 def _build_fast_cli_guard_line(fast_cli: str) -> str:
     return (
         f"[Kratos Fast-CLI] Swarm workers lack MCP; batch multi-search/outline/multi-edit via "
-        f"`{fast_cli}` (e.g. `search --text <q>`, `outline <f1> <f2>`, "
+        f"`{fast_cli}` (e.g. `search --path <dir> --text <q>`, `outline <f1> <f2>`, "
         f"`edit --best-effort --from-file <json>`; `--help` for flags)."
     )
 
@@ -116,12 +134,14 @@ def _as_int(val: object) -> int:
     if isinstance(val, bool):
         return 0
     if isinstance(val, int):
-        return val
+        return max(0, val)
     if isinstance(val, float):
-        return int(val)
+        if not math.isfinite(val):
+            return 0
+        return max(0, int(val))
     if isinstance(val, str):
         try:
-            return int(val.strip())
+            return max(0, int(val.strip()))
         except ValueError:
             return 0
     return 0
@@ -213,6 +233,7 @@ def _check_explicit_model(
     *,
     tool_label: str,
     allow_missing: bool = False,
+    allow_browser_flash: bool = False,
 ) -> dict | None:
     if raw_model is not None and not isinstance(raw_model, str):
         return {
@@ -222,25 +243,51 @@ def _check_explicit_model(
                 f"Pick an explicit model name per {_models_doc_path()}."
             ),
         }
-    model_val = "" if raw_model is None else raw_model.strip()
+    model_val = "" if raw_model is None else re.sub(r"\s+", " ", raw_model.strip())
+    if len(model_val) > _MAX_MODEL_NAME_CHARS:
+        return {
+            "decision": "deny",
+            "reason": (
+                f"Kratos Guard: {tool_label} model name exceeds {_MAX_MODEL_NAME_CHARS} chars. "
+                f"Pick an explicit model name per {_models_doc_path()}."
+            ),
+        }
+    if allow_browser_flash and model_val.lower() == "flash":
+        return None
     if model_val and _BLOCKED_MODEL_RE.search(model_val):
         return {
             "decision": "deny",
             "reason": (
                 f"Kratos Guard: `{model_val}` is blocked for {tool_label} "
-                "(Hydrogen, Orchestrator, and Carbon Low are disallowed). "
+                "(Hydrogen, Orchestrator, Low tiers, and Helium/Sonnet Medium are disallowed). "
                 f"Select an allowed tier per {_models_doc_path()}."
             ),
         }
-    if model_val.lower() in _EXPLICIT_ALIAS_DENIED or (not allow_missing and not model_val):
-        return {
-            "decision": "deny",
-            "reason": (
-                f"Kratos Guard: {tool_label} requires an explicit model name "
-                "(do not omit or pass 'inherit', 'auto', or 'default'). "
+    is_empty_explicit = raw_model is not None and not model_val
+    is_tierless_family = bool(
+        model_val and _KNOWN_FAMILY_RE.search(model_val) and not _EXPLICIT_TIER_RE.search(model_val)
+    )
+    is_bad_alias = (
+        model_val.lower() in _EXPLICIT_ALIAS_DENIED
+        or bool(model_val and _INHERIT_TOKEN_RE.search(model_val))
+        or bool(model_val and _SHORT_ALIAS_DENIED_RE.fullmatch(model_val))
+        or is_tierless_family
+    )
+    if is_bad_alias or is_empty_explicit or (not allow_missing and not model_val):
+        if allow_browser_flash:
+            reason = (
+                f"Kratos Guard: {tool_label} (browser) requires Model=\"flash\" (host default) "
+                "or an explicit full allowed model name (do not omit or pass ambiguous aliases). "
                 f"Pick a tier per {_models_doc_path()}."
-            ),
-        }
+            )
+        else:
+            reason = (
+                f"Kratos Guard: {tool_label} requires an explicit full model name "
+                "(do not omit or pass ambiguous aliases like 'inherit', 'auto', 'default', "
+                "'flash', 'flash_lite', 'pro', 'fast', 'lite', 'sonnet', or 'opus'). "
+                f"Pick a concrete tier per {_models_doc_path()}."
+            )
+        return {"decision": "deny", "reason": reason}
     return None
 
 
@@ -315,24 +362,28 @@ def handle_pre_tool_use(payload: dict) -> dict:
         if type_name in _EXEMPT_SUBAGENT_TYPES:
             return {}
         deny = _check_explicit_model(
-            args.get("Model"), tool_label="invoke_subagent", allow_missing=False
+            args.get("Model"),
+            tool_label="invoke_subagent",
+            allow_missing=False,
+            allow_browser_flash=(type_name == "browser"),
         )
         return deny or {}
 
     return {}
 
 
-def tail_context_tokens(transcript_path: str) -> int | None:
-    """Return latest prompt context tokens (`input + cache_read`), or `0` on CHECKPOINT."""
+def _tail_context_snapshot(transcript_path: str) -> tuple[int | None, int]:
+    """Return `(latest_tokens, checkpoint_offset)` from backward tail-read of `transcriptPath`."""
     if not transcript_path:
-        return None
+        return None, 0
     try:
         size = os.path.getsize(transcript_path)
     except OSError:
-        return None
+        return None, 0
     if size <= 0:
-        return None
+        return None, 0
 
+    latest_tokens: int | None = None
     try:
         with open(transcript_path, "rb") as f:
             pos = size
@@ -344,13 +395,17 @@ def tail_context_tokens(transcript_path: str) -> int | None:
                 scanned += step
                 f.seek(pos)
                 buf = f.read(step) + carry
-                lines = buf.splitlines()
+                lines = buf.splitlines(keepends=True)
                 if pos > 0 and lines:
                     carry = lines[0]
                     lines = lines[1:]
+                    line_end = pos + len(buf)
                 else:
                     carry = b""
+                    line_end = pos + len(buf)
                 for raw in reversed(lines):
+                    line_start = line_end - len(raw)
+                    line_end = line_start
                     if b'"PLANNER_RESPONSE"' not in raw and b'"CHECKPOINT"' not in raw:
                         continue
                     try:
@@ -361,16 +416,25 @@ def tail_context_tokens(transcript_path: str) -> int | None:
                         continue
                     rtype = row.get("type")
                     if rtype == "CHECKPOINT":
-                        return 0
-                    if rtype == "PLANNER_RESPONSE":
+                        cp_anchor = max(1, line_start + 1)
+                        if latest_tokens is None:
+                            return 0, cp_anchor
+                        return latest_tokens, cp_anchor
+                    if rtype == "PLANNER_RESPONSE" and latest_tokens is None:
                         total = _as_int(row.get("input_tokens")) + _as_int(
                             row.get("cache_read_tokens")
                         )
                         if total > 0:
-                            return total
+                            latest_tokens = total
     except OSError:
-        return None
-    return None
+        return None, 0
+    return latest_tokens, 0
+
+
+def tail_context_tokens(transcript_path: str) -> int | None:
+    """Return latest prompt context tokens (`input + cache_read`), or `0` on CHECKPOINT."""
+    tokens, _ = _tail_context_snapshot(transcript_path)
+    return tokens
 
 
 def _state_file_path(payload: dict, cid: str) -> str:
@@ -381,28 +445,50 @@ def _state_file_path(payload: dict, cid: str) -> str:
     return os.path.join(tempfile.gettempdir(), f"kratos-odometer-{digest}.json")
 
 
-def _load_fired(state_path: str) -> set[int]:
+def _load_state(state_path: str) -> tuple[set[int], int, int]:
     try:
         with open(state_path, encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
-        return set()
+        return set(), 0, 0
     if not isinstance(data, dict):
-        return set()
+        return set(), 0, 0
     raw = data.get("fired")
-    if not isinstance(raw, list):
-        return set()
-    return {x for x in raw if isinstance(x, int) and not isinstance(x, bool)}
+    fired = (
+        {x for x in raw if isinstance(x, int) and not isinstance(x, bool)}
+        if isinstance(raw, list)
+        else set()
+    )
+    raw_crit = data.get("last_critical_k")
+    last_crit = (
+        raw_crit
+        if isinstance(raw_crit, int) and not isinstance(raw_crit, bool) and raw_crit > 0
+        else 0
+    )
+    raw_cp = data.get("checkpoint_offset")
+    cp_offset = (
+        raw_cp
+        if isinstance(raw_cp, int) and not isinstance(raw_cp, bool) and raw_cp > 0
+        else 0
+    )
+    return fired, last_crit, cp_offset
 
 
-def _save_fired(state_path: str, fired: set[int]) -> bool:
+def _save_state(
+    state_path: str, fired: set[int], last_critical_k: int, checkpoint_offset: int
+) -> bool:
     tmp_path = f"{state_path}.{os.getpid()}.tmp"
     try:
         parent = os.path.dirname(state_path)
         if parent:
             os.makedirs(parent, exist_ok=True)
+        payload = {
+            "fired": sorted(fired),
+            "last_critical_k": max(0, int(last_critical_k)),
+            "checkpoint_offset": max(0, int(checkpoint_offset)),
+        }
         with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump({"fired": sorted(fired)}, f, separators=(",", ":"))
+            json.dump(payload, f, separators=(",", ":"))
         os.replace(tmp_path, state_path)
         return True
     except OSError:
@@ -420,55 +506,107 @@ def handle_pre_invocation(payload: dict) -> dict:
     tp = payload.get("transcriptPath")
     if not isinstance(tp, str) or not tp.strip():
         return {}
-    tokens = tail_context_tokens(tp.strip())
+    tokens, cp_offset = _tail_context_snapshot(tp.strip())
     if tokens is None:
         return {}
 
     cid = str(payload.get("conversationId") or "unknown").strip() or "unknown"
     state_path = _state_file_path(payload, cid)
-    fired = _load_fired(state_path)
+    fired, last_critical_k, saved_cp_offset = _load_state(state_path)
+
+    # New compaction CHECKPOINT in tail window starts a fresh odometer epoch even if
+    # the first post-compaction turn already exceeds 150K tokens.
+    state_dirty = False
+    if cp_offset > 0 and cp_offset != saved_cp_offset:
+        fired = set()
+        last_critical_k = 0
+        saved_cp_offset = cp_offset
+        state_dirty = True
 
     if tokens < _CLEAR_BELOW_TOKENS:
-        if fired:
-            _save_fired(state_path, set())
-        return {}
-
-    crossed = [k for k in _THRESHOLDS_K if tokens >= k * 1000]
-    if not crossed:
-        return {}
-    top_k = max(crossed)
-    if top_k in fired:
-        return {}
-
-    new_fired = fired | set(crossed)
-    # Fail silent if state cannot be persisted, preventing per-call reminder spam.
-    if not _save_fired(state_path, new_fired):
+        if fired or last_critical_k > 0 or state_dirty:
+            _save_state(state_path, set(), 0, saved_cp_offset)
         return {}
 
     approx_k = tokens // 1000
-    if top_k >= 350:
+    # Half-step hysteresis decay so rewinds below 405K or >=15K below the previous bucket
+    # boundary re-arm critical barriers without oscillating near thresholds.
+    if last_critical_k > 0 and tokens < (_CRITICAL_START_K - _CRITICAL_HYSTERESIS_K) * 1000:
+        last_critical_k = 0
+        state_dirty = True
+    elif last_critical_k > _CRITICAL_START_K and tokens >= _CRITICAL_START_K * 1000:
+        cur_bucket_k = (
+            _CRITICAL_START_K
+            + ((approx_k - _CRITICAL_START_K) // _CRITICAL_STEP_K) * _CRITICAL_STEP_K
+        )
+        if cur_bucket_k < last_critical_k and approx_k <= last_critical_k - _CRITICAL_HYSTERESIS_K:
+            last_critical_k = cur_bucket_k
+            state_dirty = True
+
+    if tokens >= _CRITICAL_START_K * 1000:
+        crit_bucket_k = (
+            _CRITICAL_START_K
+            + ((approx_k - _CRITICAL_START_K) // _CRITICAL_STEP_K) * _CRITICAL_STEP_K
+        )
+        if crit_bucket_k <= last_critical_k:
+            if state_dirty:
+                _save_state(state_path, fired, last_critical_k, saved_cp_offset)
+            return {}
+        if not _save_state(state_path, fired | set(_THRESHOLDS_K), crit_bucket_k, saved_cp_offset):
+            return {}
         user_md = (
-            f"⚠️ **Kratos Odometer**: Context reached **~{approx_k}K** tokens "
-            "(nearing 500K auto-compaction). Finish the current milestone/Track and "
-            "switch to a fresh window or `/compact` (do not start another Track here)."
+            f"🛑 **Kratos Odometer (Critical)**: Context reached **~{approx_k}K** tokens "
+            "(imminent 500K auto-compaction & severe cache re-billing). Stop starting new "
+            "waves/Tracks; complete only the in-flight atomic step, persist state, and "
+            "`/compact` or switch to a fresh window NOW."
         )
         sys_msg = (
-            f"[kratos-odometer] Context ~{approx_k}K tokens (>=350K, nearing 500K "
-            "auto-compaction). Do not expand scope or start another Track in this "
-            "window (even under /goal); finish the current milestone/Track cleanly "
-            "and hand off to a fresh window or /compact."
+            f"[kratos-odometer] CRITICAL: Context ~{approx_k}K tokens (>={_CRITICAL_START_K}K, "
+            "imminent 500K auto-compaction cliff). Even under /goal, STOP opening new waves, "
+            "reviews, or Tracks; finish only the in-flight atomic step, flush plan.md/ACTIVE.md "
+            "state, and hand off for /compact or a fresh window immediately."
         )
     else:
-        user_md = (
-            f"⏱️ **Kratos Odometer**: Context reached **~{approx_k}K** tokens "
-            "(cache-eviction cliffs & per-turn cost steepen past 250K). Consider "
-            "`/compact` or a fresh window at the next milestone / after archiving."
-        )
-        sys_msg = (
-            f"[kratos-odometer] Context ~{approx_k}K tokens (>=250K). Cache-eviction "
-            "cliffs steepen past 250K; finish the current milestone cleanly and remind "
-            "the user to /compact or start a fresh window before starting a new Track."
-        )
+        crossed = [k for k in _THRESHOLDS_K if tokens >= k * 1000]
+        if not crossed:
+            if state_dirty:
+                _save_state(state_path, fired, last_critical_k, saved_cp_offset)
+            return {}
+        top_k = max(crossed)
+        if top_k in fired:
+            if state_dirty:
+                _save_state(state_path, fired, last_critical_k, saved_cp_offset)
+            return {}
+
+        new_fired = fired | set(crossed)
+        # Fail silent if state cannot be persisted, preventing per-call reminder spam.
+        if not _save_state(state_path, new_fired, last_critical_k, saved_cp_offset):
+            return {}
+
+        if top_k >= 350:
+            user_md = (
+                f"⚠️ **Kratos Odometer**: Context reached **~{approx_k}K** tokens "
+                "(nearing 500K auto-compaction). Complete only the current atomic step / "
+                "in-flight wave, persist state, and switch to a fresh window or `/compact` "
+                "(do not start new waves or another Track here)."
+            )
+            sys_msg = (
+                f"[kratos-odometer] Context ~{approx_k}K tokens (>=350K, nearing 500K "
+                "auto-compaction). Do not start a new wave, expand scope, or start another Track "
+                "in this window (even under /goal); finish only the current atomic step cleanly, "
+                "persist state, and hand off to a fresh window or /compact."
+            )
+        else:
+            user_md = (
+                f"⏱️ **Kratos Odometer**: Context reached **~{approx_k}K** tokens "
+                "(cache-eviction cliffs & per-turn cost steepen past 250K). Consider "
+                "`/compact` or a fresh window at the next milestone / after archiving."
+            )
+            sys_msg = (
+                f"[kratos-odometer] Context ~{approx_k}K tokens (>=250K). Cache-eviction "
+                "cliffs steepen past 250K; finish the current milestone cleanly and remind "
+                "the user to /compact or start a fresh window before starting a new Track."
+            )
 
     return {
         "injectSteps": [

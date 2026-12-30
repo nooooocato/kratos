@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from unittest import mock
 
@@ -23,6 +24,7 @@ if str(SCRIPTS_DIR) not in sys.path:
 import submit_feedback as sf  # noqa: E402
 from _kratos import feedback_env as fe  # noqa: E402
 from _kratos import feedback_privacy as fp  # noqa: E402
+from _kratos import feedback_telemetry as ft  # noqa: E402
 
 
 CLEAN_BODY = """\
@@ -88,6 +90,7 @@ def _run_cli(
         "KRATOS_FEEDBACK_TOKEN_FILE",
         "KRATOS_FEEDBACK_NODE",
         "KRATOS_FEEDBACK_NODE_FILE",
+        "KRATOS_AGY_TELEMETRY_BIN",
     ):
         env.pop(key, None)
     if env_overrides:
@@ -735,6 +738,252 @@ class SubmitFeedbackSecurityAndChannelTests(unittest.TestCase):
             )
             self.assertEqual(chk_bad.returncode, 2, chk_bad.stdout)
             self.assertIn("WORKSPACE_NAME", chk_bad.stdout)
+
+    def test_privacy_blocks_hashed_file_refs_and_full_uuids_with_protocol_exemptions(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            biz = _init_fake_biz_repo(Path(td))
+            hashed_vectors = [
+                "BlockRegistrationSpec.java#4d03d067",
+                "src/mod/PrivateSvc.ts#a1b2c3",
+                "dir/plan.md#deadbeef",
+                "acme_mod/index.md#4d03d067",
+                "../plan.md#deadbeef",
+                "..\\spec.md#deadbeef",
+                "/agents.md#deadbeef",
+                "核心账单模块.java#4d03d067",
+                "客户订单plan.md#deadbeef",
+                "BillingService$plan.md#4d03d067",
+                "file:SecretBilling.java#4d03d067",
+                "-SecretBilling.java#4d03d067",
+                "SecretBilling.java#4d03d067-L12",
+                "https://github.com/nooooocato/kratos#SecretBilling.java#4d03d067",
+                "https://github.com/nooooocato/kratos/blob/main/SecretBilling.java#4d03d067",
+                "_secret_billing.py#4d03d067",
+                ".acme_rc.json#4d03d067",
+                f"{'A' * 65}.java#4d03d067",
+                "SecretEngine.rs#0123456789abcdef",
+            ]
+            uuid_vectors = [
+                "raw cid 03d033f2-49fc-46c5-b473-8cee1b072f40",
+                "conv-11111111-2222-3333-4444-555555555555",
+                "playtest-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.md",
+            ]
+            body_lines = [
+                "# Report",
+                *(f"- {v}" for v in hashed_vectors),
+                "- https://github.com/nooooocato/kratos#https://evil.internal.corp/secret",
+                *(f"- {v}" for v in uuid_vectors),
+            ]
+            dirty, _ = fp.scan_privacy(
+                "Friction on SecretEngine.rs#8f3a12bc",
+                "\n".join(body_lines) + "\n",
+                workspace=biz,
+                target_repo="nooooocato/kratos",
+                labels=["03d033f2-49fc-46c5-b473-8cee1b072f40"],
+            )
+            by_sec = {(f["section"], f["code"]) for f in dirty}
+            self.assertIn(("title", "HASHED_FILE_REF"), by_sec)
+            self.assertIn(("label", "FULL_UUID"), by_sec)
+            self.assertIn(("body", "EXTERNAL_URL"), by_sec)
+            body_hashed_lines = {int(f["line"]) for f in dirty if f["section"] == "body" and f["code"] == "HASHED_FILE_REF"}
+            for idx, vec in enumerate(hashed_vectors, start=2):
+                self.assertIn(idx, body_hashed_lines, f"missed HASHED_FILE_REF for {vec!r}")
+            body_uuid_lines = {int(f["line"]) for f in dirty if f["section"] == "body" and f["code"] == "FULL_UUID"}
+            for idx, vec in enumerate(uuid_vectors, start=len(hashed_vectors) + 3):
+                self.assertIn(idx, body_uuid_lines, f"missed FULL_UUID for {vec!r}")
+
+            # Fixed protocol basenames/paths with hashes, allowed target URL anchors, 8-hex conv prefix, and semver stay clean
+            clean, _ = fp.scan_privacy(
+                "Clean refs",
+                (
+                    "核对 plan.md#a1b2c3d4、kratos/protocol.md#deadbeef、SKILL.md#123456、conv:d8142149、"
+                    "v1.2.3#deadbeef 与 https://github.com/nooooocato/kratos/blob/main/docs/field-guide.md#abcdef-overview"
+                ),
+                workspace=biz,
+                target_repo="nooooocato/kratos",
+            )
+            self.assertEqual(clean, [], clean)
+
+    def test_telemetry_summary_projects_numeric_only_strips_business_data_and_fail_opens(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            biz = _init_fake_biz_repo(root)
+            cid = "03d033f2-49fc-46c5-b473-8cee1b072f40"
+
+            # Create a real executable stub simulating `agy-telemetry inspect <uuid> --json` with poisoned fields
+            stub_py = root / "fake_telemetry.py"
+            stub_py.write_text(
+                """\
+import json, os, sys
+assert os.environ.get("AGY_TELEMETRY_DISABLED") == "1", "must disable recursive telemetry"
+assert "--with-control" not in sys.argv, "must NEVER pass --with-control"
+assert sys.argv[1:4] == ["inspect", "03d033f2-49fc-46c5-b473-8cee1b072f40", "--json"], sys.argv
+payload = {
+    "validity_status": "VALID",
+    "task": {
+        "cid": "03d033f2-49fc-46c5-b473-8cee1b072f40",
+        "repo_name": "acme-secret-erp",
+        "wall_span_sec": 76844.0,
+        "tree_wall_active_sec": 33783.0,
+        "tokens": {"cache_hit_rate": 0.9638, "est_cost_usd": 218.7986},
+        "pools": {
+            "gemini_shared": {"est_cost_usd": 218.7986},
+            "claude_pool": {"est_cost_usd": 0.0},
+            "other": {"est_cost_usd": 0.0},
+        },
+        "explicit_rating": {"rating": 0, "reason": "boeing-nda-v2 broke ZhangSanSecret"},
+    },
+    "tree_timeline": {"work_concurrency": {"mean": 1.1807, "worker_mean": 1.267}},
+    "cost_split": {
+        "root": {"est_cost_usd": 112.4066, "calls": 1041},
+        "children": {
+            "count": 50,
+            "est_cost_usd": 106.392,
+            "by_kind": {"swarm": {"count": 37}, "subagent": {"count": 13}},
+        },
+    },
+    "model_breakdown": [
+        {"model": "gemini-4-neon-high", "calls": 1821, "est_cost_usd": 202.53},
+        {"model": "gemini-helium-high", "calls": 57, "est_cost_usd": 16.27},
+        {"model": "acme-internal-llm-v9", "calls": 3, "est_cost_usd": 0.10},
+        {"model": "gpt-4o-acme-secret-erp", "calls": 2, "est_cost_usd": 0.05},
+        {"model": "claude-acme.corp.internal", "calls": 1, "est_cost_usd": 0.02},
+    ],
+    "cache_cliffs": [{"cid": "03d033f2-49fc-46c5-b473-8cee1b072f40"}] * 39,
+    "repeat_read_files": [
+        {"path": "BlockRegistrationSpec.java#4d03d067", "count": 5, "cid": "99999999-8888-7777-6666-555555555555"}
+    ] * 7,
+    "child_nodes": [{"cid": "11111111-2222-3333-4444-555555555555", "kind": "swarm", "member_name": "palantir-fixer"}],
+    "command_retries": [{"cmd": "curl https://secret.corp.invalid/token"}],
+    "control_slice": {"control_cids": ["deadbeef-1111-2222-3333-444455556666"]},
+}
+print(json.dumps(payload))
+""",
+                encoding="utf-8",
+            )
+            if os.name == "nt":
+                wrapper = root / "agy-telemetry.cmd"
+                wrapper.write_text(f'@echo off\r\n"{sys.executable}" -B -S "{stub_py}" %*\r\n', encoding="utf-8")
+            else:
+                wrapper = root / "agy-telemetry"
+                wrapper.write_text(f'#!/bin/sh\nexec "{sys.executable}" -B -S "{stub_py}" "$@"\n', encoding="utf-8")
+                wrapper.chmod(0o755)
+
+            res_json = _run_cli(
+                ["--telemetry-summary", cid, "--json"],
+                env_overrides={"KRATOS_AGY_TELEMETRY_BIN": str(wrapper)},
+            )
+            self.assertEqual(res_json.returncode, 0, res_json.stdout + res_json.stderr)
+            data = json.loads(res_json.stdout)
+            self.assertEqual(data["status"], "TELEMETRY_OK")
+            self.assertEqual(data["est_cost_usd"], 218.8)
+            self.assertEqual(data["children_total"], 50)
+            self.assertEqual(data["swarm_children"], 37)
+            self.assertEqual(data["subagent_children"], 13)
+            self.assertEqual(data["cache_cliffs"], 39)
+            self.assertEqual(data["repeat_read_files_count"], 7)
+            self.assertEqual(data["concurrency_mean"], 1.18)
+            model_names = [m["model"] for m in data["model_calls"]]
+            self.assertEqual(model_names, ["gemini-4-neon-high", "gemini-helium-high", "other"])
+
+            # ZERO poisoned business strings, hashed file refs, or full UUIDs may survive!
+            combined = res_json.stdout + res_json.stderr
+            for forbidden in (
+                "acme",
+                "BlockRegistrationSpec",
+                "palantir",
+                "boeing",
+                "ZhangSanSecret",
+                "secret.corp",
+                cid,
+                "99999999-8888",
+                "deadbeef-1111",
+            ):
+                self.assertNotIn(forbidden, combined, f"leaked {forbidden!r} in {combined}")
+
+            # Embedding `summary_line` in a feedback draft MUST pass `scan_privacy` cleanly!
+            body_with_tel = CLEAN_BODY + f"\n- 遥测聚合：{data['summary_line']}\n"
+            findings, _ = fp.scan_privacy(
+                "Telemetry clean",
+                body_with_tel,
+                workspace=biz,
+                target_repo="nooooocato/kratos",
+            )
+            self.assertEqual(findings, [], findings)
+
+            # Text mode smoke
+            res_txt = _run_cli(
+                ["--telemetry-summary", cid],
+                env_overrides={"KRATOS_AGY_TELEMETRY_BIN": str(wrapper)},
+            )
+            self.assertEqual(res_txt.returncode, 0, res_txt.stdout)
+            self.assertIn("STATUS: TELEMETRY_OK | telemetry(VALID):", res_txt.stdout)
+
+            # Absent binary -> fail-open exit 0 TELEMETRY_UNAVAILABLE
+            res_off = _run_cli(
+                ["--telemetry-summary", cid, "--json"],
+                env_overrides={"KRATOS_AGY_TELEMETRY_BIN": ""},
+            )
+            self.assertEqual(res_off.returncode, 0, res_off.stdout)
+            self.assertEqual(json.loads(res_off.stdout)["status"], "TELEMETRY_UNAVAILABLE")
+
+            # Malformed UUID / flag injection -> exit 1 (never collides with PRIVACY_BLOCKED exit 2)
+            for bad_argv in (
+                ["--telemetry-summary", "not-a-uuid", "--json"],
+                ["--telemetry-summary", "03d033f2", "--json"],
+                ["--telemetry-summary", "--with-control", "--json"],
+                ["--telemetry-summary=--with-control", "--json"],
+            ):
+                res_bad = _run_cli(
+                    bad_argv,
+                    env_overrides={"KRATOS_AGY_TELEMETRY_BIN": str(wrapper)},
+                )
+                self.assertEqual(res_bad.returncode, 1, (bad_argv, res_bad.stdout, res_bad.stderr))
+
+            # Red-team P1: NaN / Infinity / 1e400 / 1e308 overflow JSON never crashes CLI or fabricates 100% cache hit
+            nan_py = root / "nan_telemetry.py"
+            nan_py.write_text(
+                'print(\'{"validity_status":"VALID","task":{"wall_span_sec":1e400,"tokens":{"cache_hit_rate":NaN,"est_cost_usd":1e400}},"cost_split":{"root":{"est_cost_usd":1e308},"children":{"est_cost_usd":1e308}}}\')\n',
+                encoding="utf-8",
+            )
+            if os.name == "nt":
+                nan_wrap = root / "nan-telemetry.cmd"
+                nan_wrap.write_text(f'@echo off\r\n"{sys.executable}" -B -S "{nan_py}" %*\r\n', encoding="utf-8")
+            else:
+                nan_wrap = root / "nan-telemetry"
+                nan_wrap.write_text(f'#!/bin/sh\nexec "{sys.executable}" -B -S "{nan_py}" "$@"\n', encoding="utf-8")
+                nan_wrap.chmod(0o755)
+            res_nan = _run_cli(
+                ["--telemetry-summary", cid, "--json"],
+                env_overrides={"KRATOS_AGY_TELEMETRY_BIN": str(nan_wrap)},
+            )
+            self.assertEqual(res_nan.returncode, 0, res_nan.stdout + res_nan.stderr)
+            self.assertNotIn("Infinity", res_nan.stdout)
+            self.assertNotIn("NaN", res_nan.stdout)
+            nan_data = json.loads(res_nan.stdout)
+            self.assertEqual(nan_data["status"], "TELEMETRY_OK")
+            self.assertEqual(nan_data["cache_hit_pct"], 0.0)
+            self.assertEqual(nan_data["est_cost_usd"], 0.0)
+
+            # Red-team R2: _SAFE_MODEL_RE has zero ReDoS, blocks IPv4, and huge int / root>total stays safe
+            t0 = time.monotonic()
+            self.assertEqual(ft._safe_model_id("gemini." + "1." * 30 + "x"), "other")
+            self.assertLess(time.monotonic() - t0, 0.5)
+            self.assertEqual(ft._safe_model_id("gpt-10.24.88.19"), "other")
+            proj_huge = ft.project_telemetry_summary({
+                "validity_status": "VALID",
+                "task": {"tokens": {"est_cost_usd": 10**310}},
+                "cost_split": {"root": {"est_cost_usd": 1e308}, "children": {"est_cost_usd": 0.0}},
+            })
+            assert proj_huge is not None
+            self.assertEqual(proj_huge["est_cost_usd"], 1e308)
+            proj_cap = ft.project_telemetry_summary({
+                "validity_status": "VALID",
+                "task": {"tokens": {"est_cost_usd": 10.0}},
+                "cost_split": {"root": {"est_cost_usd": 1e308}, "children": {"est_cost_usd": 0.0}},
+            })
+            assert proj_cap is not None
+            self.assertEqual(proj_cap["root_cost_pct"], 100.0)
 
 
 if __name__ == "__main__":

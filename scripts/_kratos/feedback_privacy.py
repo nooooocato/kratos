@@ -110,6 +110,39 @@ _EXEMPT_PROTOCOL_FILES: frozenset[str] = frozenset(
     }
 )
 
+_EXEMPT_HASHED_BASENAMES: frozenset[str] = frozenset(
+    {
+        "protocol.md",
+        "product.md",
+        "product-ambitions.md",
+        "journeys.md",
+        "backlog.md",
+        "tracks.md",
+        "tech-stack.md",
+        "index.md",
+        "active.md",
+        "plan.md",
+        "spec.md",
+        "skill.md",
+        "readme.md",
+        "agents.md",
+        "agents.local.md",
+        "kratos_adapter.md",
+        "agy-models.md",
+        "swarm-scheduler.md",
+        "kratos_hook.py",
+        "submit_feedback.py",
+        "drift_radar.py",
+        "verify_scope.py",
+        "kratos_ctl.py",
+        "locked_tests.py",
+        "protocol_gates.py",
+        "feedback_privacy.py",
+        "feedback_env.py",
+        "feedback_telemetry.py",
+    }
+)
+
 _STD_PLACEHOLDER_RE = re.compile(
     r"<(?:repo|track|branch|home|module|file|err|ip|user|host|slug|dir|anchor|tmp|plugin_dir)(?:-(?:[0-9]{1,2}|[A-Za-z]|type))?>",
     re.IGNORECASE,
@@ -153,6 +186,17 @@ _IPV4_RE = re.compile(
 _IPV6_CAND_RE = re.compile(r"""(?<![A-Za-z0-9:])([0-9a-fA-F:]{3,39})(?:%[A-Za-z0-9._\-]+)?(?![A-Za-z0-9:])""")
 _REL_PATH_CAND_RE = re.compile(
     r"""(?<![A-Za-z0-9_./:\\<])([A-Za-z0-9_.\-]+(?:[/\\][A-Za-z0-9_.\-]+){1,8})(?![A-Za-z0-9_./:\\>])"""
+)
+_HASHED_FILE_REF_RE = re.compile(
+    r"(?<![^\s\"'`<>()\[\]{},，、；;:：#])"
+    r"([/\\]{0,2}(?:(?:\.\.|[^\s\"'`<>()\[\]{},，、；;:：#/\\]{1,64})[/\\]){0,8}"
+    r"[^\s\"'`<>()\[\]{},，、；;:：#/\\]{1,128}\.[A-Za-z][A-Za-z0-9]{0,9})"
+    r"#([0-9a-f]{6,64})(?![A-Za-z0-9_]|-[A-Za-z]{2,})",
+    re.IGNORECASE,
+)
+_FULL_UUID_RE = re.compile(
+    r"(?<![0-9a-f])[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?![0-9a-f])",
+    re.IGNORECASE,
 )
 
 
@@ -363,6 +407,9 @@ def _is_allowed_target_url(raw_url: str, target_repo: str) -> bool:
     decoded_path = urllib.parse.unquote(urllib.parse.unquote(parsed.path))
     if "\\" in decoded_path or ".." in decoded_path.split("/"):
         return False
+    frag = urllib.parse.unquote(parsed.fragment or "")
+    if "://" in frag or "git@" in frag.lower() or "@" in frag:
+        return False
     expected_prefix = f"/{target_repo.lower()}"
     norm_path = decoded_path.lower().rstrip("/")
     return norm_path == expected_prefix or norm_path.startswith(expected_prefix + "/")
@@ -459,6 +506,7 @@ def scan_privacy(
                 _record(section, idx, "ENV_OR_TILDE_PATH", m.group(0))
             for m in _EMAIL_RE.finditer(line):
                 _record(section, idx, "EMAIL", m.group(0))
+            allowed_url_prefix = f"//github.com/{target_repo.lower()}/"
             for m in _URI_RE.finditer(line):
                 if not _is_allowed_target_url(m.group(0), target_repo):
                     _record(section, idx, "EXTERNAL_URL", m.group(0))
@@ -473,6 +521,23 @@ def scan_privacy(
                 except ValueError:
                     continue
                 _record(section, idx, "IPV6_ADDR", m.group(0))
+            for m in _FULL_UUID_RE.finditer(line):
+                _record(section, idx, "FULL_UUID", m.group(0))
+            for m in _HASHED_FILE_REF_RE.finditer(line):
+                raw_ref = m.group(1).replace("\\", "/").lower()
+                if raw_ref.startswith(allowed_url_prefix):
+                    base_name = raw_ref.rsplit("/", 1)[-1]
+                    if base_name in _EXEMPT_HASHED_BASENAMES:
+                        continue
+                else:
+                    has_prefix_sep = "/" in raw_ref or (m.start() > 0 and line[m.start() - 1] in "/\\")
+                    if has_prefix_sep:
+                        rel_norm = raw_ref[2:] if raw_ref.startswith("./") else raw_ref
+                        if ".." not in rel_norm.split("/") and not rel_norm.startswith("/") and rel_norm in _EXEMPT_PROTOCOL_FILES:
+                            continue
+                    elif raw_ref in _EXEMPT_HASHED_BASENAMES:
+                        continue
+                _record(section, idx, "HASHED_FILE_REF", m.group(0))
 
             masked_line = _mask_safe_protocol_tokens(line)
             env_line_only_node_exempt = (

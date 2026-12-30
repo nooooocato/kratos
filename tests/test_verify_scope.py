@@ -463,6 +463,101 @@ class ZeroWordlistVerifyScopeTests(unittest.TestCase):
             self.assertIn(("ASSERTION_DROP", "tests/my test.test.ts"), flag_pairs)
             self.assertIn(("GUARD_HIT", "src/my page.vue"), flag_pairs)
 
+    def test_review_fix_reflow_required_is_non_blocking_advisory(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            base = commit_files(repo, {"src/a.py": "x = 1\n"}, "init")
+            # 1. Pure kratos/ governance & [red_lock] commits do not inflate fix_commits count
+            red_sha = commit_files(repo, {"tests/red_test.py": "assert True\n"}, "test: red lock")
+            commit_files(
+                repo,
+                {"kratos/tracks/t1/plan.md": f"- [red_lock: {red_sha[:7]}]\n"},
+                "chore(kratos): record red lock",
+            )
+            commit_files(repo, {"src/a.py": "x = 2\n"}, "fix round 1")
+            c2 = commit_files(repo, {"src/b.py": "y = 1\n"}, "fix round 2")
+            c2_gov = commit_files(
+                repo,
+                {"kratos/tracks/t1/plan.md": f"- [red_lock: {red_sha[:7]}]\n- [checkpoint: {c2[:7]}]\n"},
+                "chore(kratos): checkpoint",
+            )
+
+            # Within default thresholds (2 real code-fix commits; 2 governance + 1 red_lock excluded) -> no reflow notice
+            ok_proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--head",
+                c2_gov,
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--review-fix",
+                "--json",
+            )
+            self.assertEqual(ok_proc.returncode, 0, ok_proc.stderr)
+            ok_data = json.loads(ok_proc.stdout)
+            self.assertEqual(ok_data["reflow_notices"], [])
+            self.assertEqual(ok_data["counts"]["fix_commits"], 2)
+
+            # 2. Exceeding commit threshold (3 real code-fix commits > 2) -> REFLOW_REQUIRED advisory, exit 0 (non-blocking!)
+            commit_files(repo, {"src/c.py": "z = 1\n"}, "fix round 3")
+            c3_proc = run_scope(
+                repo,
+                "--base",
+                base,
+                "--locks-from-plan",
+                "kratos/tracks/t1/plan.md",
+                "--review-fix",
+                "--json",
+            )
+            self.assertEqual(c3_proc.returncode, 0, c3_proc.stdout + c3_proc.stderr)
+            c3_data = json.loads(c3_proc.stdout)
+            self.assertEqual(c3_data["status"], "FACTS_ONLY")
+            self.assertEqual(c3_data["red_flags"], [])
+            self.assertEqual(len(c3_data["reflow_notices"]), 1)
+            self.assertEqual(c3_data["reflow_notices"][0]["type"], "REFLOW_REQUIRED")
+            self.assertEqual(c3_data["reflow_notices"][0]["commits"], 3)
+
+            c3_txt = run_scope(repo, "--base", base, "--review-fix")
+            self.assertEqual(c3_txt.returncode, 0)
+            self.assertIn("REFLOW_REQUIRED (advisory)", c3_txt.stdout)
+            self.assertIn("non-blocking", c3_txt.stdout)
+
+            # 3. Exceeding file threshold (11 files > 10) in 1 commit with active clean --guard -> CLEAN + exit 0 + advisory
+            base2 = commit_files(repo, {"src/base2.py": "ok = True\n"}, "base2")
+            many_files = {f"src/f{i}.py": f"v = {i}\n" for i in range(11)}
+            commit_files(repo, many_files, "big fix commit")
+            f11_proc = run_scope(repo, "--base", base2, "--review-fix", "--guard", "todo!(", "--json")
+            self.assertEqual(f11_proc.returncode, 0, f11_proc.stdout + f11_proc.stderr)
+            f11_data = json.loads(f11_proc.stdout)
+            self.assertEqual(f11_data["status"], "CLEAN")
+            self.assertEqual(f11_data["red_flags"], [])
+            self.assertEqual(len(f11_data["reflow_notices"]), 1)
+            self.assertEqual(f11_data["reflow_notices"][0]["files"], 11)
+
+            # 4. Omitting --review-fix on the same 11-file diff emits zero reflow notices
+            normal_proc = run_scope(repo, "--base", base2, "--json")
+            self.assertEqual(normal_proc.returncode, 0)
+            self.assertEqual(json.loads(normal_proc.stdout)["reflow_notices"], [])
+
+            # 5. Invalid thresholds exit 1 with actionable Next: hint
+            for bad_flag in (("--max-fix-commits", "0"), ("--max-fix-files", "0")):
+                bad_p = run_scope(repo, "--base", base2, "--review-fix", *bad_flag)
+                self.assertEqual(bad_p.returncode, 1, bad_flag)
+                self.assertIn("Next:", bad_p.stderr)
+
+            # 6. Red-team R2: git mv into kratos/ and symbolic short lock tag must NOT under-count fix commits
+            lock3 = commit_files(repo, {"tests/other_lock.py": "assert 1\n"}, "other lock")
+            run_git(repo, "tag", "3", lock3)
+            base3 = commit_files(repo, {"src/old.py": "v = 1\n"}, "base3")
+            (repo / "kratos" / "archive").mkdir(parents=True, exist_ok=True)
+            run_git(repo, "mv", "src/old.py", "kratos/archive/old.py")
+            run_git(repo, "commit", "-m", "move old code into kratos archive")
+            mv_proc = run_scope(repo, "--base", base3, "--locked-from", "3", "--review-fix", "--json")
+            self.assertEqual(mv_proc.returncode, 0, mv_proc.stdout + mv_proc.stderr)
+            self.assertEqual(json.loads(mv_proc.stdout)["counts"]["fix_commits"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

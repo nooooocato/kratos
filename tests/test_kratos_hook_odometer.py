@@ -308,6 +308,131 @@ class KratosHookOdometerTests(unittest.TestCase):
             self.assertEqual(rc_au, 0)
             self.assertEqual(out_au.get("decision"), "deny")
 
+    def test_odometer_420k_repeating_critical_barrier_and_legacy_state_compat(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = make_kratos_ws(root)
+            art = root / "art_crit"
+            tp = root / "crit.jsonl"
+            cid = "aaaa1111-2222-3333-4444-bbbb55556666"
+
+            # Pre-seed legacy v1.7.0 state JSON without `last_critical_k`
+            scratch = art / "scratch"
+            scratch.mkdir(parents=True)
+            digest = hashlib.sha256(cid.encode("utf-8")).hexdigest()[:16]
+            (scratch / f".kratos_odometer_{digest}.json").write_text('{"fired":[250,350]}', encoding="utf-8")
+
+            def invoke_at(tokens: int, step: int) -> dict:
+                write_jsonl(tp, [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "goal"},
+                    {"step_index": step, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": tokens - 10000},
+                ])
+                rc, out = run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": cid,
+                    "rootConversationId": cid,
+                    "transcriptPath": str(tp),
+                    "artifactDirectoryPath": str(art),
+                })
+                self.assertEqual(rc, 0)
+                return out
+
+            # 1. 380K stays debounced (350K already fired in legacy state)
+            self.assertEqual(invoke_at(380_000, 10), {})
+
+            # 2. Crosses 420K -> fires CRITICAL barrier once, then debounces mid-turn calls up to 449K
+            out_420 = invoke_at(425_000, 20)
+            self.assertIn("injectSteps", out_420)
+            sm_420 = out_420["injectSteps"][0]["systemMessage"]
+            self.assertIn("CRITICAL", sm_420["systemMessage"])
+            self.assertIn("425K", sm_420["systemMessage"])
+            self.assertIn("even under /goal", sm_420["systemMessage"].lower())
+            self.assertEqual(invoke_at(435_000, 21), {})
+            self.assertEqual(invoke_at(449_000, 22), {})
+
+            # 3. Crosses 450K (+30K step) -> fires again, debounces at 465K
+            out_450 = invoke_at(455_000, 30)
+            self.assertIn("injectSteps", out_450)
+            self.assertIn("455K", out_450["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertEqual(invoke_at(465_000, 31), {})
+
+            # 4. Crosses 480K (+30K step) -> fires again
+            out_480 = invoke_at(485_000, 40)
+            self.assertIn("injectSteps", out_480)
+            self.assertIn("485K", out_480["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 5. CHECKPOINT resets both `fired` and `last_critical_k`
+            write_jsonl(tp, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "goal"},
+                {"step_index": 41, "type": "CHECKPOINT", "content": "compacted"},
+            ])
+            rc_cp, out_cp = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid,
+                "rootConversationId": cid,
+                "transcriptPath": str(tp),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_cp, 0)
+            self.assertEqual(out_cp, {})
+
+            # 6. Jumping straight to 425K after reset re-arms critical barrier and does not double-fire 350K later
+            out_re = invoke_at(425_000, 50)
+            self.assertIn("CRITICAL", out_re["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertEqual(invoke_at(380_000, 51), {})
+
+            # 7. Red-team P1/R2: drop-back hysteresis re-arms BOTH 479K->435K->455K AND 485K->395K->425K
+            out_450_again = invoke_at(479_000, 52)
+            self.assertIn("479K", out_450_again["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertEqual(invoke_at(435_000, 53), {})
+            out_455_re = invoke_at(455_000, 54)
+            self.assertIn("455K", out_455_re["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            out_485_again = invoke_at(485_000, 55)
+            self.assertIn("485K", out_485_again["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertEqual(invoke_at(395_000, 56), {})
+            out_425_re = invoke_at(425_000, 57)
+            self.assertIn("CRITICAL", out_425_re["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 8. Red-team P1: mid-turn CHECKPOINT immediately followed by >=150K PLANNER_RESPONSE resets epoch!
+            write_jsonl(tp, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "goal"},
+                {"step_index": 60, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 475000},
+                {"step_index": 61, "type": "CHECKPOINT", "content": "auto-compacted"},
+                {"step_index": 62, "type": "PLANNER_RESPONSE", "input_tokens": 15000, "cache_read_tokens": 250000},
+            ])
+            rc_mid, out_mid = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid,
+                "rootConversationId": cid,
+                "transcriptPath": str(tp),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_mid, 0)
+            self.assertIn("injectSteps", out_mid)
+            self.assertIn("265K", out_mid["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 9. Red-team P1: 1e400 overflow float and negative token values fail-safe without crashing or falsely clearing
+            tp_bad = root / "bad_nums.jsonl"
+            tp_bad.write_text(
+                '{"step_index":0,"type":"USER_INPUT","content":"x"}\n'
+                '{"step_index":1,"type":"PLANNER_RESPONSE","input_tokens":1e400,"cache_read_tokens":-500000}\n',
+                encoding="utf-8",
+            )
+            rc_bn, out_bn = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "bad-num-cid",
+                "rootConversationId": "bad-num-cid",
+                "transcriptPath": str(tp_bad),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_bn, 0)
+            self.assertEqual(out_bn, {})
+
 
 if __name__ == "__main__":
     unittest.main()
