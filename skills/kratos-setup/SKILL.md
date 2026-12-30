@@ -10,12 +10,10 @@ description: >-
 把极薄、可裸机迁移的 `kratos/` 账本与 `AGENTS.md` 种进仓库，播完即退居幕后。
 
 ## 1. 先扫真相与工具链
-<!-- Provisional: 换机快检免进 HITL-1 与裸机核对流程待真实业务轨验证 -->
 - **老仓 / 换机（Brownfield）**：只读扫 `git status`（避开 WIP）、构建/测试/CI、文档与 Git 历史抓冲突。
   若 `kratos/` 已完整且本次为换机补检，查完工具链与最快 `L0` 后**直接退出，不进 HITL-1**（有缺口报清单即停；就绪且有活跃轨交回 `kratos-work`）。
 - **空仓（Greenfield）**：先验 `git --version`（缺 `git` 暂缓提交，有再 `git init`）；用 1 批问题对齐目标与 MVP、技术栈与边界、远期野心与不做项。
-- **裸机核对（零全局装包）**：探活保留宿主代理；按需检 `git`/`python`（Windows 用 `Get-Command` 避开 `WindowsApps` 假入口，查已装未进 `PATH`）及目标运行时 `--version`。
-  缺工具**禁自动全局装包或闭卷拼包命令**，只列「缺失能力 + 官方入口 + 装完重开宿主刷新 `PATH`」（仓内 `.venv`/dev 依赖须先获批）。
+- **裸机核对（零全局装包）**：按需核对 `git`/`python` 与目标运行时 `--version`；缺工具**禁自动全局装包或闭卷拼包命令**，只列「缺失能力 + 官方入口 + 装完重开宿主刷新 `PATH`」（仓内 `.venv`/dev 依赖须先获批）。
 
 ## 2. 人类定调（HITL-1）
 先顶置人话 Double-Check（`PROTOCOL.md §4`），拍板三件事（老仓基于事实给推荐值）：

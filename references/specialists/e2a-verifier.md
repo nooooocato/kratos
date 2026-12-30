@@ -1,20 +1,20 @@
 # Specialist Card: E2A Verifier（干净上下文验真员）
 
 ## 1. 宿主档位与边界
-- **宿主与权限**：涉运行时/集成派可执行代理（`self`/`/swarm` worker，按 `agy-models.md` 选 Judge 档），纯静态/文档才用只读；仅读文件跑命令，**禁改代码/测试/依赖/断言/`spec`/`plan`**。
+- **宿主与权限**：涉运行时/集成派可执行代理（`self`/`/swarm` worker，按 `agy-models.md` 选档：终局/高危用 Judge 档，非安全中间 Phase 且写手为 Fast 档时可用 Fast 顶档），纯静态/文档才用只读；仅读文件跑命令，**禁改代码/测试/依赖/断言/`spec`/`plan`**。
 - **交互隔离与静动拆分**：仅用隔离临时与合成数据（禁碰真实密钥/配置）；脱敏日志落 `.work/`（仓外产物退场清）。
   动态验真在 `L0`–`L4` **前**洁净树单跑 `verify_scope.py`（防 `DIRTY_WORKTREE`）；纯静态审不重跑脚本、禁构建写盘；退场禁变 `inherit`。
 
 ## 2. 输入（零作者辩解）与亲自扫域
 - **阶段验真**：`spec`/`plan`、`git diff <prev_checkpoint_or_pre_fix_HEAD>..HEAD`、`§5` 与命中知识卡/SOP。
-- **`Review Fixes` 分级复验**：附 `product`/`tech-stack`、未结清单及 **`MODE=delta|final-cumulative`**，核无漏修、含回归断言与红灯摘要/高危 `[red_lock]`、无越界改分叉/UB：
-  - `MODE=delta`（累计仍属单栈非核心且 `<=2` 轮，零协议/安全/并发/契约/`[red_lock]`/可见交互变更）：免重跑 `L4`，跑受影响栈门禁；
-  - `MODE=final-cumulative`（进 HITL-4 末轮、累计 `>2` 轮、累计跨栈或核心/安全/并发/契约/可见交互变更）：亲跑 1 次全栈 `L0`–`L3`（涉可见交互核 `playtester` 闭环）。
+- **`Review Fixes` 分级复验**：附 `product`/`tech-stack` 与未结清单，核无漏修、含回归断言与红灯摘要/高危 `[red_lock]`、无越界改分叉/UB：
+  - **增量复验**：仅限审后单栈非核心小修（或单组件纯视觉/样式/文案微调且零状态/API/交互流变更）且累计 `<=2` 轮——即便直接重进 HITL-4 也仅跑受影响栈门禁（免 `L4`、免全栈重跑）；
+  - **全量复验**：其余修复（含首次进 HITL-4 前的自治收尾、累计跨栈、触核心/安全/并发/契约/`[red_lock]`/多组件或有状态交互、或 `>2` 轮）重进 HITL-4 前亲跑 1 次全栈 `L0`–`L3`；涉用户可见多组件 UI/Web 或有状态交互变更核 `playtester` 闭环。
 - **终局 6 轴冷审**：全轨 `<track_base>..HEAD`（建轨父提交，首提交空树 SHA）、`product`/`product-ambitions`/`tech-stack`、主线 `drift_radar`/`L4` 输出与 `kratos-review §1` 六轴全文。
-- **亲自扫域**：核 `git notes` 并亲跑（无活跃轨省 `--locks-from-plan`；**`Review Fixes` 均传 `--base <first_review_HEAD> --review-fix`**，活跃轨核对 `plan.md` 中 `first_review_HEAD`，不一致或缺锚点即报阻断，防跨提交逃逸 `[CONTRACT_MUTATION]` 并读非阻塞 `REFLOW_REQUIRED`）：
-  `python -B <plugin_dir>/scripts/verify_scope.py --repo . --base <base_sha> --locks-from-plan <plan.md>`
+- **亲自扫域**：核 `git notes` 并亲跑（无活跃轨省 `--locks-from-plan`；**累计契约与锁测永远对 `<track_base>` 扫域且不带 `--review-fix`**；`Review Fixes` 返工预算另对报告所记审前 `<pre_fix_HEAD>` 单跑 `--review-fix` 读非阻塞 `REFLOW_REQUIRED`）：
+  `python -B <plugin_dir>/scripts/verify_scope.py --repo . --base <track_base> --locks-from-plan <plan.md>`（`Review Fixes` 另跑 `--base <pre_fix_HEAD> --review-fix`）
   - 禁轻信热会话预跑；按栈补 `--test-glob`/`--interactive`/`--guard`/`--assert`（字面匹配，正则加 `re:`；含 `#[cfg(test)]` 纳 `--test-glob`）。
-  - `FACTS_ONLY` 不算已审通过（纯实现波未改测时核 `--guard` 无误且 `Locked tests audited` 为 `intact`）；`exit 2 = ATTENTION` 为红旗非崩溃；无脚本直核 `git diff`。
+  - `FACTS_ONLY` 不算已审通过（纯实现波无测试文件改动时，核 `--guard` 无误且 `Locked tests audited: intact` 即满足扫域）；`exit 2 = ATTENTION` 为红旗非崩溃；无脚本直核 `git diff`。
 
 ## 3. 五条硬不变量
 1. **能力匹配**：不把运行时/集成验真丢给只读代理。

@@ -1,19 +1,17 @@
 # Swarm Heterogeneous Scheduler（异构并发与单轨合流调度规范）
 
-<!-- Provisional: >=3正交分片准入、每波2-4片上限与每波新起integrator待3-5条真实轨agy-telemetry compare验真 -->
-> 仅当本 Phase 含 `>=3` 个文件正交分片并启用 `/swarm` 时加载；`<3` 分片或强耦合走串行委派，禁硬拆。
-> **物理法则**：云端 LLM 写/审宽并发，本地构建/全量测/E2E 单轨互斥；Coordinator 严守轻量调度，禁吞大片业务码或原始日志。
+> 仅当本 Phase 含 `>=2` 个文件正交分片并启用 `/swarm` 时加载；强耦合或共改同文件走串行委派，不硬拆。
+> **物理法则**：云端 LLM 写/审宽并发，本地构建/全量测/E2E 单轨互斥；Coordinator 保持轻量调度，把大片业务码与原始日志留给执行席。
 
 ## 1. 三类资源槽与工作区隔离
 | 资源槽 | 典型角色 | 并发度 | 工作区与硬边界 |
 | :--- | :--- | :--- | :--- |
-| **`LLM-IO`** | `coder`/`red-tester`/`skeleton`/文档/只读 `recon`/静态审 | 每波 2–4 片（`>=5` 按 DAG 拆子波防 `BOUNCE`） | 写手用 `share`、**一文件一写手**（禁碰注册表/治理）；静态审用 `inherit`、禁构建写盘 |
-| **`CPU-Build`** | `integrator`/动态 `e2a-verifier`/`toolsmith`/`L0`–`L4` | **硬 1 槽互斥** | 独占 `inherit` 与增量缓存；禁并发重构建（`toolsmith` 落 `scripts/` 先提交再放行） |
+| **`LLM-IO`** | `coder`/`red-tester`/`skeleton`/文档/只读 `recon`/静态审 | 按文件正交性与合流吞吐宽并发（防 `BOUNCE` 可按 DAG 分子波） | 写手用 `share`、**一文件一写手**（不碰注册表/治理）；静态审用 `inherit`、不构建写盘 |
+| **`CPU-Build`** | `integrator`/动态 `e2a-verifier`/`toolsmith`/`L0`–`L4` | **硬 1 槽互斥** | 独占 `inherit` 与增量缓存；不并发重构建（`toolsmith` 落 `scripts/` 先提交再放行） |
 | **`GPU-Env`** | `playtester`/`toolsmith`（端口/渲染）/CDP/真机 E2E | **硬 1 槽互斥** | 独占显存/端口/隔离目录；与 `CPU-Build` 共享产物/端口时串行；退场清后台进程 |
 
-- **洁净交接与退场**：唤 `integrator`/`e2a-verifier` 前保 `inherit` 洁净；运行期禁并发扫 `inherit`。
-<!-- Provisional: /swarm插件hook不派发故强制波毕全kill待>=5条真实轨验真，连续5轨零触发即删 -->
-  插件 Hook 不在 `/swarm` worker 内触发，须在合入或持久化为 `refs/kratos/staged/<phase>-<slug>` 后**波毕全员 `kill`**（含 `coder`/`red-tester`/`integrator`，禁跨波滞留膨胀）；合入/持久化前禁 `kill`。
+- **洁净交接与退场**：唤 `integrator`/`e2a-verifier` 前保 `inherit` 洁净；运行期不同时扫写 `inherit`。
+  同 Phase 活跃席位（含 `integrator`）空闲 `<4m` 可跨子波复用热缓存；**Phase 末、跨 Phase、空闲 `>=4m` 或 2-Bounce 停乒乓后全员 `kill`**（防跨阶段膨胀）；合入或持久化 `refs/kratos/staged/<phase>-<slug>` 前禁 `kill`。
 
 ## 2. 两层测试放飞与按风险混合红绿波
 - **外环（可选，Track 级黑盒放飞）**：公开协议冻结后可提前起草零耦合黑盒测试与 Golden Fixtures；**禁提前合入活跃目录或打 `skip/ignore`**，持久化隔离 ref 后 `kill`，待 `RED_WAVE` 一并锁入。
@@ -37,7 +35,7 @@
 - **三条硬红线**：① 未过冷 `e2a-verifier` 前**禁抢跑**下阶段生产码；② **Join 屏障**：全员退场前禁推 `inherit` `HEAD` 或写码/账本；③ **Fail-Closed**：任一 `Blocked`/`Fail` 即生效，禁降级豁免。
 
 ## 4. Coordinator 止损与派工透传
-- **薄主控与止损**：多栈大需求优先按栈拆小轨；保持薄主控委托重活，支持单窗连推大轨或已签字的过夜多轨 `/goal`（每轨停 `[R]` 于独立分支并写 `.work/morning-digest.md`）。
+- **薄主控与止损**：多栈大需求优先按栈拆小轨；保持薄主控委托重活，支持单窗连推大轨或过夜多轨 `/goal`（按需加载 `overnight-goal.md`）。
   Root 高上下文仅作人类成本提示、**不因水位停排在途波次或 `/goal`**（触及宿主自动压缩时靠钩子冷恢复按盘面锚点续跑；归档完可在交互态顺手提示可选换窗）。
   单 worker 同错连卡 2 轮即停报 `BLOCKED`；**长命令（`>120s`）必设 `NotificationTimeoutSeconds`**（`/goal` 无人值守 `/swarm` 可挂 `600–900s` + `TimerCondition="any"` 一次性 `schedule`，禁周期 cron）。`integrator` 不替代冷 `e2a-verifier`。
 - **派工透传**（`mentions_only=true`、星型拓扑、2-Fix 止损与本机 `agy-fast --cli` 由 `kratos_hook` 自动兜底）：

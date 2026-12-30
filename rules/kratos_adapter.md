@@ -24,7 +24,7 @@ description: Kratos 主理人态势路由与宿主降级约定。仅在调用任
 - **路径与宿主降级**：`<plugin_dir>` 由当前 `SKILL.md` 向上两级定位（特种兵卡在 `<plugin_dir>/references/specialists/`）；
   有独立子代理禁主动降级，确无子代理或 `/swarm` 时可代跑并守隔离边界（`playtester` 涉截图禁热窗代跑，无多模态子代理直接 `SKIPPED` 上报），同会话验真标 `[DEGRADED: same-session review]`。
 - **按角分档（效率×质量）**：派发特种兵或 `/swarm` 前查 `<plugin_dir>/references/agy-models.md`（**禁注入子代理**），显式传模型名覆盖宿主默认继承：
-  - 日常特种兵静默在 **Gemini** 内按 Fast / Judge / Special 三档选型（裁判与红测禁轻档，按风险升档；未经点名禁动 Claude）；
+  - 日常特种兵静默在 **Gemini** 内按 Fast / Judge / Special 三档选型（终局/高危裁判与红测用 Judge 档，禁轻档/Fast 常规档；未经点名禁动 Claude）；
   - 启用 `/swarm` 须已开启或经人类同意，并在派工前（可并入 HITL-2 或议会确认）亮明 `分片/裁判 → 档位` 过目拍板。
 - **跨 OS 卫生**：POSIX 用 `./` 与 `VAR=val <cmd>`；Windows PowerShell 用 `.\` 与 `$env:VAR="val"; <cmd>`；本机参数放 `.gitignore` 的 `AGENTS.local.md`。
 - **全局插件隔离**：业务会话未经明示，**严禁修改 `<plugin_dir>` 全局插件**；项目专有门禁、日志与报告名只写入本仓 `kratos/PROTOCOL.md` 或 `kratos/guides/`。
