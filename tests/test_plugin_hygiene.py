@@ -608,6 +608,49 @@ class PluginWiringAnalyzerTddTests(unittest.TestCase):
         self.assertIn("INVALID_RELATIVE_IMPORT", codes_bad, report_bad.findings)
         self.assertIn("ORPHAN_SCRIPT", codes_bad, report_bad.findings)
 
+    def test_catches_provisional_cap_exceeded_and_visible_provisional_heading(self) -> None:
+        files = minimal_valid_plugin()
+        files["skills/kratos-alpha/SKILL.md"] += (
+            "\n<!-- Provisional: p1 -->\n<!-- Provisional: p2 -->\n"
+        )
+        files["skills/kratos-beta/SKILL.md"] += (
+            "\n<!-- Provisional: p3 -->\n<!-- Provisional: p4 -->\n"
+        )
+        files["references/specialists/card.md"] = (
+            "# Card *(Provisional)*\nReads `[X_TAG]` and mentions Provisional in prose.\n"
+        )
+        report = self._run(files)
+        codes = finding_codes(report)
+        self.assertIn("PROVISIONAL_CAP_EXCEEDED", codes, report.findings)
+        self.assertIn("VISIBLE_PROVISIONAL_HEADING", codes, report.findings)
+        self.assertEqual(len(report.provisional_clauses), 4)
+
+        # Within cap (<=3 HTML comments) & backticked syntax examples MUST NOT burn Provisional slots
+        ok_files = minimal_valid_plugin()
+        ok_files["skills/kratos-alpha/SKILL.md"] += (
+            "\n<!-- Provisional: p1 -->\n<!-- Provisional: p2 -->\n<!-- Provisional: p3 -->\n"
+            "Wrap trial clauses in `<!-- Provisional: reason -->` or ``<!-- Provisional: `slot` -->`` comments.\n"
+        )
+        ok_files["references/specialists/card.md"] += "\nUnmeasured estimates labeled `Provisional`.\n"
+        ok_report = self._run(ok_files)
+        self.assertEqual(ok_report.findings, [], ok_report.findings)
+        self.assertEqual(len(ok_report.provisional_clauses), 3)
+        self.assertIn("[Provisional Clauses] 3 / 3", format_wiring_graph(ok_report))
+
+        # CJK fullwidth parens, inner emphasis, and prefix/suffix-qualified headings MUST be caught
+        for bad_heading in (
+            "# Card（Provisional）",
+            "## Subheading (Provisional: pending 3 tracks)",
+            "# Feature (*Provisional*)",
+            "## Heading (_Provisional_)",
+            "# 过夜停泊（试行Provisional）",
+            "# Feature [Draft / Provisional]",
+        ):
+            bad_h = minimal_valid_plugin()
+            bad_h["references/specialists/card.md"] = f"{bad_heading}\nReads `[X_TAG]`.\n"
+            rep_h = self._run(bad_h)
+            self.assertIn("VISIBLE_PROVISIONAL_HEADING", finding_codes(rep_h), rep_h.findings)
+
 
 if __name__ == "__main__":
     if "--graph" in sys.argv:

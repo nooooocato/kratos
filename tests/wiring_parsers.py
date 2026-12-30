@@ -26,7 +26,6 @@ ASSET_DEPLOY_ALIASES: dict[str, tuple[str, ...]] = {
     "knowledge_index.md": ("knowledge_index.md", "knowledge/index.md"),
 }
 
-_INLINE_OR_COMMENT_RE = re.compile(r"(`+)[^\n`]*?\1|<!--.*?-->", re.DOTALL)
 _PARAM_TAG_RE = re.compile(r"^\[(red_lock|checkpoint): (?:<[^>]+>|[0-9a-f]{7,40})\]$")
 _MERMAID_OPEN_RE = re.compile(r"^(`{3,})(?!.*`)[ \t]*mermaid\b|^((~{3,}))[ \t]*mermaid\b", re.IGNORECASE)
 _MODEL_TABLE_ROW_RE = re.compile(r"^\|\s*(?:~~)?\*\*([^*|]+?)\*\*(?:~~)?")
@@ -60,9 +59,73 @@ def strip_fenced_code(text: str) -> tuple[str, bool]:
     return "".join(out), fence_char is not None
 
 
+def _iter_md_tokens(text: str):
+    """Yield `(kind, start, end)` for CommonMark inline code spans (`code`) and HTML comments (`comment`)."""
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "`":
+            j = i
+            while j < n and text[j] == "`":
+                j += 1
+            ticks = j - i
+            k = j
+            found = -1
+            while k < n:
+                if text[k] == "\n":
+                    break
+                if text[k] == "`":
+                    m = k
+                    while m < n and text[m] == "`":
+                        m += 1
+                    if m - k == ticks:
+                        found = m
+                        break
+                    k = m
+                else:
+                    k += 1
+            if found != -1:
+                yield ("code", i, found)
+                i = found
+                continue
+            i = j
+            continue
+        if ch == "<" and text.startswith("<!--", i):
+            end = text.find("-->", i + 4)
+            if end != -1:
+                yield ("comment", i, end + 3)
+                i = end + 3
+                continue
+        i += 1
+
+
 def strip_html_comments(text: str) -> str:
-    """Strip bare HTML comments while preserving inline code spans like `` `<!-- ... -->` ``."""
-    return _INLINE_OR_COMMENT_RE.sub(lambda m: m.group(0) if m.group(1) else "", text)
+    """Strip bare HTML comments while preserving single/multi-backtick inline code spans."""
+    out: list[str] = []
+    pos = 0
+    for kind, start, end in _iter_md_tokens(text):
+        if kind == "comment":
+            out.append(text[pos:start])
+            pos = end
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def extract_html_comments(text: str) -> list[str]:
+    """Return bare HTML comments while ignoring single/multi-backtick inline code spans."""
+    return [text[s:e] for kind, s, e in _iter_md_tokens(text) if kind == "comment"]
+
+
+def strip_inline_code(text: str) -> str:
+    """Remove single/multi-backtick inline code spans while leaving bare prose and comments intact."""
+    out: list[str] = []
+    pos = 0
+    for kind, start, end in _iter_md_tokens(text):
+        if kind == "code":
+            out.append(text[pos:start])
+            pos = end
+    out.append(text[pos:])
+    return "".join(out)
 
 
 def preprocess_doc(text: str) -> tuple[str, bool]:

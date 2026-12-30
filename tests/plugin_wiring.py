@@ -24,6 +24,7 @@ from wiring_parsers import (  # noqa: F401 - re-exported for callers/tests
     build_module_index,
     doc_references_asset,
     doc_references_plugin_file,
+    extract_html_comments,
     extract_mermaid_blocks,
     extract_model_codenames,
     extract_outer_brackets,
@@ -39,6 +40,7 @@ from wiring_parsers import (  # noqa: F401 - re-exported for callers/tests
     strip_fenced_code,
     strip_frontmatter,
     strip_html_comments,
+    strip_inline_code,
     strip_markdown_links,
 )
 
@@ -90,6 +92,13 @@ ALLOWED_SKILL_CYCLES: frozenset[frozenset[str]] = frozenset(
 # (includes frontmatter & fenced code blocks so neither can hide token bloat).
 DOC_CHAR_WATERMARK = 54_000
 MAX_REACHABLE_DOC_CHARS = 56_000
+MAX_PROVISIONAL_CLAUSES = 3
+
+_PROVISIONAL_COMMENT_RE = re.compile(r"<!--\s*provisional(?![A-Za-z0-9])", re.IGNORECASE)
+_VISIBLE_PROVISIONAL_HEADING_RE = re.compile(
+    r"^#+\s+.*[(\uff08\[][^)\uff09\]]*(?<![A-Za-z0-9])provisional(?![A-Za-z0-9])[^)\uff09\]]*[)\uff09\]]",
+    re.IGNORECASE | re.MULTILINE,
+)
 
 _HOOK_SCRIPT_REF_RE = re.compile(
     r"""(?:^|[\s"'=;|&(])(?:\.[\\/]|(?:\$\{?PLUGIN_ROOT\}?|%PLUGIN_ROOT%)[\\/])?hooks[\\/]([A-Za-z0-9_./\\\-]+)"""
@@ -117,6 +126,8 @@ class AuditReport:
     model_codenames: list[str] = field(default_factory=list)
     reachable_doc_chars: int = 0
     max_reachable_chars: int = MAX_REACHABLE_DOC_CHARS
+    provisional_clauses: list[str] = field(default_factory=list)
+    max_provisional_clauses: int = MAX_PROVISIONAL_CLAUSES
     findings: list[AuditFinding] = field(default_factory=list)
 
 
@@ -464,6 +475,44 @@ def _check_readme_and_budget(
         )
 
 
+def _check_provisional_cap(
+    raw_docs: dict[str, str],
+    live_docs: list[str],
+    max_provisional_clauses: int,
+    report: AuditReport,
+) -> None:
+    """Enforce agentic-eval concurrent Provisional slot cap across live docs (no stacking)."""
+    hits: list[str] = []
+    for rel in sorted(live_docs):
+        raw = raw_docs[rel]
+        no_fences, _ = strip_fenced_code(raw)
+        comment_count = sum(
+            1 for c in extract_html_comments(no_fences) if _PROVISIONAL_COMMENT_RE.match(c)
+        )
+        for _ in range(comment_count):
+            hits.append(rel)
+        if _VISIBLE_PROVISIONAL_HEADING_RE.search(strip_inline_code(strip_html_comments(no_fences))):
+            report.findings.append(
+                AuditFinding(
+                    "VISIBLE_PROVISIONAL_HEADING",
+                    rel,
+                    "visible `(Provisional)` heading pollutes instruction prose; use `<!-- Provisional: ... -->` or graduate",
+                )
+            )
+    report.provisional_clauses = hits
+    if max_provisional_clauses >= 0 and len(hits) > max_provisional_clauses:
+        report.findings.append(
+            AuditFinding(
+                "PROVISIONAL_CAP_EXCEEDED",
+                "DOC_DIRS",
+                (
+                    f"concurrent Provisional clauses {len(hits)} exceeds cap {max_provisional_clauses} "
+                    f"({', '.join(hits)}); graduate or delete stale clauses before adding new ones"
+                ),
+            )
+        )
+
+
 def _check_hooks_wiring(repo_root: Path, report: AuditReport) -> None:
     hooks_json_path = repo_root / "hooks.json"
     hooks_dir = repo_root / "hooks"
@@ -621,10 +670,12 @@ def analyze_plugin(
     local_tags: frozenset[str] = LOCAL_TAGS,
     allowed_cycles: frozenset[frozenset[str]] = ALLOWED_SKILL_CYCLES,
     max_reachable_chars: int = MAX_REACHABLE_DOC_CHARS,
+    max_provisional_clauses: int = MAX_PROVISIONAL_CLAUSES,
 ) -> AuditReport:
     report = AuditReport(
         cross_file_tags=cross_file_tags,
         max_reachable_chars=max_reachable_chars,
+        max_provisional_clauses=max_provisional_clauses,
     )
     repo_root = repo_root.resolve()
     skills_dir = repo_root / "skills"
@@ -673,6 +724,7 @@ def analyze_plugin(
     )
     _check_model_ssot(cleaned_docs, raw_docs, live_docs, report)
     _check_readme_and_budget(repo_root, skill_set, raw_docs, live_docs, max_reachable_chars, report)
+    _check_provisional_cap(raw_docs, live_docs, max_provisional_clauses, report)
     _check_hooks_wiring(repo_root, report)
     return report
 
@@ -701,6 +753,10 @@ def format_wiring_graph(report: AuditReport) -> str:
     lines.append(
         f"\n[Doc Budget] {report.reachable_doc_chars:,} / {report.max_reachable_chars:,} "
         f"normalized reachable chars (watermark: {DOC_CHAR_WATERMARK:,}){wm_flag}"
+    )
+    lines.append(
+        f"[Provisional Clauses] {len(report.provisional_clauses)} / {report.max_provisional_clauses}"
+        + (f" ({', '.join(report.provisional_clauses)})" if report.provisional_clauses else "")
     )
     if report.model_codenames:
         lines.append(f"[Model SSOT Guard] {', '.join(report.model_codenames)}")
