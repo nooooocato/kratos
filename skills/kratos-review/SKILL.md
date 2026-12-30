@@ -12,7 +12,7 @@ description: >-
 ## 1. 6 轴实证审查（裁运分离）
 - **范围分流**：彻底废弃轨跳过 6 轴审，经 §2 核是否回滚并获确认后按 §3 移档（跳现状回写）；`Superseded` 轨仅冷审主干已交付提交。
 - **冷审隔离**：
-  - 主线定位 Track（或范围），预跑 `L4`（若已配）与 `python -B <plugin_dir>/scripts/drift_radar.py --repo .`（有 `radar_since_sha` 带上）；
+  - 主线定位 Track（或范围），活跃轨先在 `plan.md` 固化 pre-review 代码 `HEAD` 为 `first_review_HEAD: <7-char-sha>`（仅首次进 6 轴审写入，后续刷新 `[checkpoint]` 不覆写；单独 `chore(kratos)` 提交保树洁净，无活跃轨只读禁改 `plan.md`），预跑 `L4`（若已配）与 `python -B <plugin_dir>/scripts/drift_radar.py --repo .`（有 `radar_since_sha` 带上）；
     `verify_scope.py`（活跃 Track 带 `--locks-from-plan <plan.md>`）由冷审亲跑（禁热会话代跑），门禁按 `PROTOCOL.md §5` 判定。
   - **禁热会话自审**：承接热会话时，将 `<track_base>..HEAD`、`spec/plan/product/product-ambitions/tech-stack`、命中 SOP、`L4`/雷达输出、`PROTOCOL.md §5` 与 6 轴全文
     （零作者辩解，展开绝对脚本路径）委冷 `e2a-verifier.md`（按 `agy-models.md` 选 Judge 档；降级见 `PROTOCOL.md §4`）。新冷窗可直跑。
@@ -52,7 +52,7 @@ description: >-
   - 其余列选项（活跃 Track：补修再验 / 仅审不改 / 逻辑回滚 / 放行归档；**无活跃轨禁列「放行归档」**；`Fail` 须修、回滚或豁免非契约项；`[CONTRACT_MUTATION]` 逐条亲核）
     并**立刻停等**——须人类审阅本最新报告后另轮放行（预授权无效），此前禁归档或清 `.work/`。
 <!-- Provisional: 过夜多轨/goal分支停泊[R]与.work/morning-digest.md单页晨报待>=5条真实轨验真，连续5轨零触发即删 -->
-  - **过夜多轨 `/goal` 停泊**：无人值守批跑完本轨冷审后，须在 `kratos/track/<id>` 洁净提交 `tracks.md` `[R]` 与 `plan.md` 再切回基线，
+  - **过夜多轨 `/goal` 停泊**：无人值守批跑完本轨冷审后，须在 `kratos/track/<id>` 洁净提交 `tracks.md` `[R]` 与 `plan.md` 再切回 `.work/morning-digest.md` 记录的 `base_branch`，
     并追加单页摘要至 `.work/morning-digest.md`（禁自动归档或覆写共享现状）；
     仅洁净 `Pass` 且零未决分叉/`[CONTRACT_MUTATION]`/`[未定义 UB]` 时可从该分支放行依赖链下轨，否则阻断后继并留晨报拍板。
 - **「Review Fixes」TDD、大改分流与分级冷复验**：
@@ -61,7 +61,7 @@ description: >-
   - **大改防偷渡**：超原 `spec.md` 大改建议先归档再开短轨；原 `spec.md` 欠账禁正常归档（追加 Phase 切回 `kratos-work`，或 `Superseded` 结转且 `product.md` 禁写未达标能力，或签字削范围）。
     累计 `> 2` 轮或 `> 10` 文件（`verify_scope.py --review-fix` 报非阻塞 `REFLOW_REQUIRED`）时提示回流 `kratos-work` 或另开后续轨。
   - **分级冷复验**：`fixer` 只跑复现与受影响模块快检；每轮冷 `e2a-verifier` 带 `MODE=delta|final-cumulative` 亲跑
-    `verify_scope.py --repo . --base <first_review_HEAD> --locks-from-plan <plan.md> --review-fix`（累计扫域防跨提交逃逸 `[CONTRACT_MUTATION]`）：
+    `verify_scope.py --repo . --base <first_review_HEAD> --locks-from-plan <plan.md> --review-fix`（按 §1 已固化的 `first_review_HEAD` 累计扫域，防跨压缩或跨提交逃逸 `[CONTRACT_MUTATION]`）：
     - **HITL-4 前自治收尾**：r1 单栈非核心允许 `MODE=delta`（受影响栈、免 `L4`），进 HITL-4 前须 1 次 `MODE=final-cumulative` 跑完 `L0`–`L3`；
     - **HITL-4 后修复**：累计 `<first_review_HEAD>..HEAD` 仍属单栈非核心（零核心/安全/并发/契约/`[red_lock]`/可见 GUI·Web·多步交互变更）且累计 `<=2` 轮，放行 `MODE=delta` + Judge 常规档 + 受影响栈；
       累计跨栈、触核心/安全/并发/契约/`[red_lock]`、累计 `>2` 轮或涉可见交互变更，须 `MODE=final-cumulative` + Judge 顶档 + 全栈 `L0`–`L3`（涉可见交互补跑 `playtester`）。更新 `plan.md` 刷新报告停 HITL-4；豁免记 `git notes`。
@@ -72,8 +72,8 @@ description: >-
    长期脚本由 `.work/tools/` 转正入 `scripts/` 并清理 `.work/<track_id>/`（无其余停泊轨或草案时再清 `.work/`）；跨项目通用资产获同意后参照 `agentic-core`、`skill-taste` 毕业导出 `<name>/SKILL.md`。
 3. **账本代谢与搬移**：守 `ACTIVE.md` 额度与 Code Eats Prose，代谢 `BACKLOG.md`；停泊分支 `kratos/track/<id>` 先合回基线并合解 `tracks.md`，
    补齐 `plan.md` 终局摘要（含 `[checkpoint]` 与降级标签），移入 `kratos/archive/<id>/`、更新 `tracks.md` 与 `archive/index.md`，
-   提交 `chore(kratos): archive '<id>' and distill context`。严守「1 重轨 = 1 新鲜 Root 会话」，禁在重上下文同窗开新轨（含 `/goal`）。
+   提交 `chore(kratos): archive '<id>' and distill context`。归档完若上下文偏重，可在交互态顺手提示可选清屏/换窗，但禁借此拒开已签新轨或中止 `/goal`。
 
 ## 4. 干净逻辑回滚（按需触发）
 - 结合 `git log` 与 `[checkpoint]` 锁范围，顶置人话 Double-Check 亮明回退提交、影响文件、未提交风险及**是否已 push 共享远端**。
-- 默认逆序 `git revert`；仅人类明确同意且核清远端才做破坏性 `reset`。还原 `plan.md`/`tracks.md` 并清失效 `[checkpoint]`/`[red_lock]`，复跑 `L0` 验洁净。
+- 默认逆序 `git revert`；仅人类明确同意且核清远端才做破坏性 `reset`。还原 `plan.md`/`tracks.md` 并清失效 `[checkpoint]`/`[red_lock]`/`first_review_HEAD`，复跑 `L0` 验洁净。

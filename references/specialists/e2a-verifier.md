@@ -11,7 +11,7 @@
   - `MODE=delta`（累计仍属单栈非核心且 `<=2` 轮，零协议/安全/并发/契约/`[red_lock]`/可见交互变更）：免重跑 `L4`，跑受影响栈门禁；
   - `MODE=final-cumulative`（进 HITL-4 末轮、累计 `>2` 轮、累计跨栈或核心/安全/并发/契约/可见交互变更）：亲跑 1 次全栈 `L0`–`L3`（涉可见交互核 `playtester` 闭环）。
 - **终局 6 轴冷审**：全轨 `<track_base>..HEAD`（建轨父提交，首提交空树 SHA）、`product`/`product-ambitions`/`tech-stack`、主线 `drift_radar`/`L4` 输出与 `kratos-review §1` 六轴全文。
-- **亲自扫域**：核 `git notes` 并亲跑（无活跃轨省 `--locks-from-plan`；**`Review Fixes` 均传 `--base <first_review_HEAD> --review-fix`** 防跨提交逃逸 `[CONTRACT_MUTATION]` 并读非阻塞 `REFLOW_REQUIRED`）：
+- **亲自扫域**：核 `git notes` 并亲跑（无活跃轨省 `--locks-from-plan`；**`Review Fixes` 均传 `--base <first_review_HEAD> --review-fix`**，活跃轨核对 `plan.md` 中 `first_review_HEAD`，不一致或缺锚点即报阻断，防跨提交逃逸 `[CONTRACT_MUTATION]` 并读非阻塞 `REFLOW_REQUIRED`）：
   `python -B <plugin_dir>/scripts/verify_scope.py --repo . --base <base_sha> --locks-from-plan <plan.md>`
   - 禁轻信热会话预跑；按栈补 `--test-glob`/`--interactive`/`--guard`/`--assert`（字面匹配，正则加 `re:`；含 `#[cfg(test)]` 纳 `--test-glob`）。
   - `FACTS_ONLY` 不算已审通过（纯实现波未改测时核 `--guard` 无误且 `Locked tests audited` 为 `intact`）；`exit 2 = ATTENTION` 为红旗非崩溃；无脚本直核 `git diff`。

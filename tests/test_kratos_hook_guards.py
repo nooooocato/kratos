@@ -205,7 +205,7 @@ class KratosHookGuardTests(unittest.TestCase):
                     })
                     self.assertEqual(out_mon.get("decision"), "deny", mon_name)
 
-    def test_swarm_add_fast_cli_detection_dedup_exempt_and_350k_goal_guard(self) -> None:
+    def test_swarm_add_fast_cli_detection_dedup_exempt_and_390k_gentle_root_odometer(self) -> None:
         mod = load_hook_module("kratos_hook_fast_mod")
 
         with tempfile.TemporaryDirectory() as td:
@@ -444,25 +444,29 @@ class KratosHookGuardTests(unittest.TestCase):
                 ):
                     self.assertEqual(mod._detect_agy_fast_cli(), "", bad_dir)
 
-            # 3. 350K odometer explicitly closes the /goal multi-track loophole
-            tp = root / "t350.jsonl"
+            # 3. High-context Root odometer stays strictly gentle (never halts /goal or active waves)
+            tp = root / "t390.jsonl"
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "goal"},
-                {"step_index": 20, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 350000},
+                {"step_index": 20, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 380000},
             ])
-            rc_350, out_350 = run_hook({
+            rc_390, out_390 = run_hook({
                 "hookEventName": "PreInvocation",
                 "cwd": str(ws),
-                "conversationId": "goal-350-cid",
-                "rootConversationId": "goal-350-cid",
+                "conversationId": "goal-390-cid",
+                "rootConversationId": "goal-390-cid",
                 "transcriptPath": str(tp),
-                "artifactDirectoryPath": str(root / "art350"),
+                "artifactDirectoryPath": str(root / "art390"),
             })
-            self.assertEqual(rc_350, 0)
-            sm_350 = out_350["injectSteps"][0]["systemMessage"]
-            self.assertIn("even under /goal", sm_350["systemMessage"])
-            self.assertNotIn("finish the current Track", sm_350["systemMessage"])
-            self.assertNotIn("Finish the current milestone/Track", sm_350["metadata"]["user_markdown"])
+            self.assertEqual(rc_390, 0)
+            sm_390 = out_390["injectSteps"][0]["systemMessage"]
+            sys_txt = sm_390["systemMessage"]
+            self.assertIn("Info only", sys_txt)
+            self.assertIn("do NOT pause", sys_txt)
+            for forbidden in ("CRITICAL", "STOP", "/compact", "500K", "hand off", "remind the user", "even under /goal"):
+                self.assertNotIn(forbidden, sys_txt)
+            self.assertIn("390K", sm_390["metadata"]["user_markdown"])
+            self.assertIn("/compact", sm_390["metadata"]["user_markdown"])
 
     def test_explicit_model_blacklist_fork_and_swarm_model_switch_guards(self) -> None:
         mod = load_hook_module("kratos_hook_subagent_mod")

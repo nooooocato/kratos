@@ -53,28 +53,43 @@ class KratosHookOdometerTests(unittest.TestCase):
             self.assertIn("injectSteps", out_250)
             sm = out_250["injectSteps"][0]["systemMessage"]
             self.assertIn("257K", sm["systemMessage"])
+            self.assertIn("Info only", sm["systemMessage"])
+            self.assertIn("do NOT pause", sm["systemMessage"])
             self.assertNotIn("CHILD", sm["systemMessage"])
+            for pink_elephant in ("CRITICAL", "STOP", "/compact", "500K", "hand off", "remind the user", "cache", "cost"):
+                self.assertNotIn(pink_elephant, sm["systemMessage"])
             self.assertIn("257K", sm["metadata"]["user_markdown"])
 
-            # 3. Subsequent call at 310K & 0-token API error step -> debounced
+            # 3. Subsequent calls at 310K, 365K, & 0-token API error step -> debounced
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
                 {"step_index": 25, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 300000},
                 {"step_index": 26, "type": "PLANNER_RESPONSE", "status": "ERROR", "input_tokens": 0, "cache_read_tokens": 0},
             ])
             self.assertEqual(invoke(26), {})
-
-            # 4. Crosses 350K -> fires 350K strong reminder ONCE
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
-                {"step_index": 40, "type": "PLANNER_RESPONSE", "input_tokens": 15000, "cache_read_tokens": 350000},
+                {"step_index": 30, "type": "PLANNER_RESPONSE", "input_tokens": 15000, "cache_read_tokens": 350000},
             ])
-            out_350 = invoke(40)
-            self.assertIn("injectSteps", out_350)
-            self.assertIn("365K", out_350["injectSteps"][0]["systemMessage"]["systemMessage"])
-            self.assertEqual(invoke(41), {})
+            self.assertEqual(invoke(30), {})
 
-            # 5. CHECKPOINT immediately after 480K -> fires [kratos-recovery] ONCE, resets hysteresis, then silent
+            # 4. Crosses 380K -> fires gentle 380K UI advisory ONCE; 420K+ stays completely silent (zero spam)
+            write_jsonl(tp, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                {"step_index": 40, "type": "PLANNER_RESPONSE", "input_tokens": 15000, "cache_read_tokens": 370000},
+            ])
+            out_380 = invoke(40)
+            self.assertIn("injectSteps", out_380)
+            self.assertIn("385K", out_380["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("do NOT pause", out_380["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertEqual(invoke(41), {})
+            write_jsonl(tp, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                {"step_index": 50, "type": "PLANNER_RESPONSE", "input_tokens": 15000, "cache_read_tokens": 440000},
+            ])
+            self.assertEqual(invoke(50), {})
+
+            # 5. CHECKPOINT immediately after 480K -> fires [kratos-recovery] ONCE, resets odometer, zero bloat
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
                 {"step_index": 90, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 470000},
@@ -83,11 +98,19 @@ class KratosHookOdometerTests(unittest.TestCase):
             out_cp = invoke(0)
             self.assertEqual(len(out_cp.get("injectSteps", [])), 1)
             rec_sm = out_cp["injectSteps"][0]["systemMessage"]
-            self.assertIn("[kratos-recovery]", rec_sm["systemMessage"])
-            self.assertIn("kratos/tracks.md", rec_sm["systemMessage"])
-            self.assertIn("git status -sb", rec_sm["systemMessage"])
-            self.assertIn(".work/morning-digest.md", rec_sm["systemMessage"])
-            self.assertNotIn("<first_review_HEAD>", rec_sm["systemMessage"])
+            rec_txt = rec_sm["systemMessage"]
+            self.assertIn("[kratos-recovery]", rec_txt)
+            self.assertIn("kratos/PROTOCOL.md", rec_txt)
+            self.assertIn("kratos/tracks.md", rec_txt)
+            self.assertIn("kratos/decisions/ACTIVE.md", rec_txt)
+            self.assertIn("first_review_HEAD", rec_txt)
+            self.assertIn("git status -sb", rec_txt)
+            self.assertIn("git log -n 3 --oneline", rec_txt)
+            self.assertIn("without pausing", rec_txt)
+            # Clean non-/goal, non-/swarm workspace omits conditional clauses (zero bloat)
+            self.assertNotIn(".work/morning-digest.md", rec_txt)
+            self.assertNotIn("salvage.patch", rec_txt)
+            self.assertNotIn('swarm(action="status")', rec_txt)
             # Idempotent: calling again at same CHECKPOINT offset stays completely silent
             self.assertEqual(invoke(1), {})
 
@@ -205,13 +228,15 @@ class KratosHookOdometerTests(unittest.TestCase):
             o180 = invoke_child(base + [{"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 175000}])
             self.assertIn("CHILD SOFT", o180["injectSteps"][0]["systemMessage"]["systemMessage"])
             self.assertEqual(invoke_child(base + [{"step_index": 3, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 210000}]), {})
-            # 3. 240K -> CHILD HARD YIELD with kratos_ctl.py salvage & read-only clean-tree guard, then debounced
+            # 3. 240K -> CHILD HARD YIELD with kratos_ctl.py salvage & BLOCKED non-force-clean guard, then debounced
             o240 = invoke_child(base + [{"step_index": 4, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 235000}])
             s240 = o240["injectSteps"][0]["systemMessage"]["systemMessage"]
             self.assertIn("CHILD HARD YIELD", s240)
             self.assertIn("kratos_ctl.py", s240)
             self.assertIn("salvage --repo .", s240)
             self.assertIn("read-only or tree is clean", s240)
+            self.assertIn("uncommitted changes (outside .work/)", s240)
+            self.assertIn("do NOT discard work or force-clean", s240)
             self.assertNotIn("<plugin_dir>", s240)
             self.assertEqual(invoke_child(base + [{"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 265000}]), {})
             # 4. 280K & 310K (+30K) -> CHILD CRITICAL repeating (also carries kratos_ctl salvage) + hysteresis re-arm
@@ -220,20 +245,31 @@ class KratosHookOdometerTests(unittest.TestCase):
             self.assertIn("CHILD CRITICAL", s280)
             self.assertIn("kratos_ctl.py", s280)
             self.assertIn("read-only or tree is clean", s280)
+            self.assertIn("do NOT discard work or force-clean", s280)
             self.assertEqual(invoke_child(base + [{"step_index": 7, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 295000}]), {})
             o310 = invoke_child(base + [{"step_index": 8, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 305000}])
             self.assertIn("315K", o310["injectSteps"][0]["systemMessage"]["systemMessage"])
-            # Drop below 265K (280K - 15K) re-arms 280K
-            self.assertEqual(invoke_child(base + [{"step_index": 9, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 250000}]), {})
-            o280_re = invoke_child(base + [{"step_index": 10, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 275000}])
+            # Multi-step critical drop-back hysteresis: 315K -> 290K lowers bucket to 280K, so 315K re-fires!
+            self.assertEqual(invoke_child(base + [{"step_index": 9, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 280000}]), {})
+            o310_re = invoke_child(base + [{"step_index": 10, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 305000}])
+            self.assertIn("315K", o310_re["injectSteps"][0]["systemMessage"]["systemMessage"])
+            # Drop below 265K (280K - 15K) fully resets last_critical_k and re-arms 280K
+            self.assertEqual(invoke_child(base + [{"step_index": 11, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 250000}]), {})
+            o280_re = invoke_child(base + [{"step_index": 12, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 275000}])
             self.assertIn("CHILD CRITICAL", o280_re["injectSteps"][0]["systemMessage"]["systemMessage"])
 
             # 5. Child CHECKPOINT triggers child-specific [kratos-recovery] ONCE & resets child odometer
-            cp_rows = base + [{"step_index": 11, "type": "CHECKPOINT", "content": "compacted"}]
+            cp_rows = base + [{"step_index": 13, "type": "CHECKPOINT", "content": "compacted"}]
             o_cp = invoke_child(cp_rows)
             self.assertEqual(len(o_cp["injectSteps"]), 1)
-            self.assertIn("[kratos-recovery]", o_cp["injectSteps"][0]["systemMessage"]["systemMessage"])
-            self.assertIn("child session", o_cp["injectSteps"][0]["systemMessage"]["systemMessage"])
+            cp_txt = o_cp["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("[kratos-recovery]", cp_txt)
+            self.assertIn("child session", cp_txt)
+            self.assertIn("shell access", cp_txt)
+            self.assertIn("zero-source playtester skips source/plan/git", cp_txt)
+            self.assertIn("first_review_HEAD", cp_txt)
+            self.assertIn("git log -n 1 --oneline", cp_txt)
+            self.assertIn("without pausing", cp_txt)
             self.assertEqual(invoke_child(cp_rows), {})
 
             # 6. Second CHECKPOINT at larger byte offset re-triggers [kratos-recovery] ONCE
@@ -436,15 +472,15 @@ class KratosHookOdometerTests(unittest.TestCase):
             self.assertEqual(rc_au, 0)
             self.assertEqual(out_au.get("decision"), "deny")
 
-    def test_odometer_420k_repeating_critical_barrier_and_legacy_state_compat(self) -> None:
+    def test_root_gentle_no_420k_spam_same_turn_suppression_and_legacy_state_compat(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             ws = make_kratos_ws(root)
-            art = root / "art_crit"
-            tp = root / "crit.jsonl"
+            art = root / "art_gentle"
+            tp = root / "gentle.jsonl"
             cid = "aaaa1111-2222-3333-4444-bbbb55556666"
 
-            # Pre-seed legacy v1.7.0 state JSON without `last_critical_k`
+            # Pre-seed legacy v1.7.0 state JSON without `last_critical_k` or `role`
             scratch = art / "scratch"
             scratch.mkdir(parents=True)
             digest = hashlib.sha256(cid.encode("utf-8")).hexdigest()[:16]
@@ -466,31 +502,22 @@ class KratosHookOdometerTests(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 return out
 
-            # 1. 380K stays debounced (350K already fired in legacy state)
-            self.assertEqual(invoke_at(380_000, 10), {})
+            # 1. 370K stays debounced (250K already fired in legacy state)
+            self.assertEqual(invoke_at(370_000, 10), {})
 
-            # 2. Crosses 420K -> fires CRITICAL barrier once, then debounces mid-turn calls up to 449K
-            out_420 = invoke_at(425_000, 20)
-            self.assertIn("injectSteps", out_420)
-            sm_420 = out_420["injectSteps"][0]["systemMessage"]
-            self.assertIn("CRITICAL", sm_420["systemMessage"])
-            self.assertIn("425K", sm_420["systemMessage"])
-            self.assertIn("even under /goal", sm_420["systemMessage"].lower())
-            self.assertEqual(invoke_at(435_000, 21), {})
-            self.assertEqual(invoke_at(449_000, 22), {})
+            # 2. Crosses 380K -> fires gentle advisory ONCE, then 420K/450K/480K/550K stay completely silent
+            out_380 = invoke_at(385_000, 20)
+            self.assertIn("injectSteps", out_380)
+            sm_380 = out_380["injectSteps"][0]["systemMessage"]
+            self.assertIn("385K", sm_380["systemMessage"])
+            self.assertIn("Info only", sm_380["systemMessage"])
+            self.assertIn("do NOT pause", sm_380["systemMessage"])
+            self.assertNotIn("CRITICAL", sm_380["systemMessage"])
+            self.assertNotIn("STOP", sm_380["systemMessage"])
+            for hi in (425_000, 455_000, 485_000, 550_000):
+                self.assertEqual(invoke_at(hi, 30), {}, hi)
 
-            # 3. Crosses 450K (+30K step) -> fires again, debounces at 465K
-            out_450 = invoke_at(455_000, 30)
-            self.assertIn("injectSteps", out_450)
-            self.assertIn("455K", out_450["injectSteps"][0]["systemMessage"]["systemMessage"])
-            self.assertEqual(invoke_at(465_000, 31), {})
-
-            # 4. Crosses 480K (+30K step) -> fires again
-            out_480 = invoke_at(485_000, 40)
-            self.assertIn("injectSteps", out_480)
-            self.assertIn("485K", out_480["injectSteps"][0]["systemMessage"]["systemMessage"])
-
-            # 5. CHECKPOINT emits [kratos-recovery] ONCE and resets both `fired` and `last_critical_k`
+            # 3. CHECKPOINT emits [kratos-recovery] ONCE and resets `fired`
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "goal"},
                 {"step_index": 41, "type": "CHECKPOINT", "content": "compacted"},
@@ -507,25 +534,16 @@ class KratosHookOdometerTests(unittest.TestCase):
             self.assertEqual(len(out_cp.get("injectSteps", [])), 1)
             self.assertIn("[kratos-recovery]", out_cp["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-            # 6. Jumping straight to 425K after reset re-arms critical barrier and does not double-fire 350K later
+            # 4. Jumping straight to 425K after reset fires gentle advisory once, then debounces 380K/460K/490K
             out_re = invoke_at(425_000, 50)
-            self.assertIn("CRITICAL", out_re["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("425K", out_re["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertNotIn("CRITICAL", out_re["injectSteps"][0]["systemMessage"]["systemMessage"])
             self.assertEqual(invoke_at(380_000, 51), {})
+            self.assertEqual(invoke_at(460_000, 52), {})
+            self.assertEqual(invoke_at(490_000, 53), {})
 
-            # 7. Red-team P1/R2: drop-back hysteresis re-arms BOTH 479K->435K->455K AND 485K->395K->425K
-            out_450_again = invoke_at(479_000, 52)
-            self.assertIn("479K", out_450_again["injectSteps"][0]["systemMessage"]["systemMessage"])
-            self.assertEqual(invoke_at(435_000, 53), {})
-            out_455_re = invoke_at(455_000, 54)
-            self.assertIn("455K", out_455_re["injectSteps"][0]["systemMessage"]["systemMessage"])
-
-            out_485_again = invoke_at(485_000, 55)
-            self.assertIn("485K", out_485_again["injectSteps"][0]["systemMessage"]["systemMessage"])
-            self.assertEqual(invoke_at(395_000, 56), {})
-            out_425_re = invoke_at(425_000, 57)
-            self.assertIn("CRITICAL", out_425_re["injectSteps"][0]["systemMessage"]["systemMessage"])
-
-            # 8. Red-team P1: mid-turn CHECKPOINT immediately followed by >=150K PLANNER_RESPONSE emits BOTH recovery + odometer!
+            # 5. Same-turn suppression: mid-turn CHECKPOINT immediately followed by 265K emits ONLY [kratos-recovery]
+            #    (never contradictory recovery + odometer in the same call), records 250 bucket, and still fires 380K later
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "goal"},
                 {"step_index": 60, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 475000},
@@ -541,11 +559,45 @@ class KratosHookOdometerTests(unittest.TestCase):
                 "artifactDirectoryPath": str(art),
             })
             self.assertEqual(rc_mid, 0)
-            self.assertEqual(len(out_mid.get("injectSteps", [])), 2)
+            self.assertEqual(len(out_mid.get("injectSteps", [])), 1)
             self.assertIn("[kratos-recovery]", out_mid["injectSteps"][0]["systemMessage"]["systemMessage"])
-            self.assertIn("265K", out_mid["injectSteps"][1]["systemMessage"]["systemMessage"])
+            # Next turn at 275K stays silent (250 already recorded); crossing 385K fires gentle 380K once
+            write_jsonl(tp, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "goal"},
+                {"step_index": 60, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 475000},
+                {"step_index": 61, "type": "CHECKPOINT", "content": "auto-compacted"},
+                {"step_index": 62, "type": "PLANNER_RESPONSE", "input_tokens": 15000, "cache_read_tokens": 250000},
+                {"step_index": 63, "type": "PLANNER_RESPONSE", "input_tokens": 15000, "cache_read_tokens": 260000},
+            ])
+            rc_mid2, out_mid2 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid,
+                "rootConversationId": cid,
+                "transcriptPath": str(tp),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_mid2, 0)
+            self.assertEqual(out_mid2, {})
+            write_jsonl(tp, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "goal"},
+                {"step_index": 60, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 475000},
+                {"step_index": 61, "type": "CHECKPOINT", "content": "auto-compacted"},
+                {"step_index": 64, "type": "PLANNER_RESPONSE", "input_tokens": 15000, "cache_read_tokens": 370000},
+            ])
+            rc_mid3, out_mid3 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid,
+                "rootConversationId": cid,
+                "transcriptPath": str(tp),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_mid3, 0)
+            self.assertEqual(len(out_mid3.get("injectSteps", [])), 1)
+            self.assertIn("385K", out_mid3["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-            # 9. Red-team P1: 1e400 overflow float and negative token values fail-safe without crashing or falsely clearing
+            # 6. Red-team P1: 1e400 overflow float and negative token values fail-safe without crashing or falsely clearing
             tp_bad = root / "bad_nums.jsonl"
             tp_bad.write_text(
                 '{"step_index":0,"type":"USER_INPUT","content":"x"}\n'
@@ -620,7 +672,7 @@ class KratosHookOdometerTests(unittest.TestCase):
             self.assertEqual(rc_st2, 0)
             self.assertIn("[kratos-recovery]", out_st2["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-            # 3. [P2-1] 2.6MB burst after CHECKPOINT is still caught inside 4MB tail scan
+            # 3. [P2-1] 2.6MB burst after CHECKPOINT is still caught inside 16MB tail scan (suppresses same-turn Root odometer)
             tp_burst = root / "cp_burst_2_6mb.jsonl"
             write_jsonl(tp_burst, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "go"},
@@ -637,7 +689,7 @@ class KratosHookOdometerTests(unittest.TestCase):
                 "artifactDirectoryPath": str(art),
             })
             self.assertEqual(rc_br, 0)
-            self.assertEqual(len(out_br.get("injectSteps", [])), 2)
+            self.assertEqual(len(out_br.get("injectSteps", [])), 1)
             self.assertIn("[kratos-recovery]", out_br["injectSteps"][0]["systemMessage"]["systemMessage"])
 
             # 4. [P2-2] Rewritten transcript landing a NEW CHECKPOINT at byte 0 re-triggers recovery & reset
@@ -655,7 +707,8 @@ class KratosHookOdometerTests(unittest.TestCase):
                 "artifactDirectoryPath": str(art),
             })
             self.assertEqual(rc_rw1, 0)
-            self.assertEqual(len(out_rw1.get("injectSteps", [])), 2)
+            self.assertEqual(len(out_rw1.get("injectSteps", [])), 1)
+            self.assertIn("[kratos-recovery]", out_rw1["injectSteps"][0]["systemMessage"]["systemMessage"])
             write_jsonl(tp_rw, [
                 {"step_index": 9, "type": "CHECKPOINT", "content": "compact-v2"},
                 {"step_index": 10, "type": "PLANNER_RESPONSE", "input_tokens": 265000, "cache_read_tokens": 0},
@@ -669,7 +722,8 @@ class KratosHookOdometerTests(unittest.TestCase):
                 "artifactDirectoryPath": str(art),
             })
             self.assertEqual(rc_rw2, 0)
-            self.assertEqual(len(out_rw2.get("injectSteps", [])), 2)
+            self.assertEqual(len(out_rw2.get("injectSteps", [])), 1)
+            self.assertIn("[kratos-recovery]", out_rw2["injectSteps"][0]["systemMessage"]["systemMessage"])
 
             # 5. [P2-2] Empty conversationId isolates distinct transcripts via transcriptPath hash (no %TEMP% collision)
             tp_a = root / "no_cid_a.jsonl"
@@ -696,7 +750,7 @@ class KratosHookOdometerTests(unittest.TestCase):
             self.assertIn("injectSteps", out_a)
             self.assertIn("injectSteps", out_b)
 
-            # 6. [P2-2] Role switch (Child 435K -> Root 435K) MUST NOT suppress Root 420K critical alert
+            # 6. [P2-2] Role switch (Child 435K -> Root 435K via explicit rootConversationId) fires gentle Root advisory
             tp_role = root / "role_switch.jsonl"
             write_jsonl(tp_role, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "go"},
@@ -721,8 +775,9 @@ class KratosHookOdometerTests(unittest.TestCase):
                 "artifactDirectoryPath": str(art),
             })
             self.assertEqual(rc_r2, 0)
-            self.assertIn("CRITICAL", out_r2["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("Info only", out_r2["injectSteps"][0]["systemMessage"]["systemMessage"])
             self.assertNotIn("CHILD", out_r2["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertNotIn("CRITICAL", out_r2["injectSteps"][0]["systemMessage"]["systemMessage"])
 
             # 7. [R2 P1-3] >512KB USER_INPUT at exact 512KB seam (524,293B) AND middle offset (3KB) MUST classify as Root
             for tag, user_row in (
@@ -760,7 +815,7 @@ class KratosHookOdometerTests(unittest.TestCase):
                 "artifactDirectoryPath": str(art),
             })
             self.assertEqual(rc_f0, 0)
-            self.assertIn("CRITICAL", out_f0["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("Info only", out_f0["injectSteps"][0]["systemMessage"]["systemMessage"])
             write_jsonl(tp_fcp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "goal"},
                 {"step_index": 10, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 475000},
@@ -812,7 +867,6 @@ class KratosHookOdometerTests(unittest.TestCase):
             })
             self.assertEqual(rc_bs, 0)
             self.assertIn("CHILD SOFT", out_bs["injectSteps"][0]["systemMessage"]["systemMessage"])
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -37,8 +37,8 @@
 - **三条硬红线**：① 未过冷 `e2a-verifier` 前**禁抢跑**下阶段生产码；② **Join 屏障**：全员退场前禁推 `inherit` `HEAD` 或写码/账本；③ **Fail-Closed**：任一 `Blocked`/`Fail` 即生效，禁降级豁免。
 
 ## 4. Coordinator 止损与派工透传
-- **换窗与止损**：多栈大需求优先按栈拆小轨；薄主控（Root `<160K`）支持单窗连推大轨或已签字的过夜多轨 `/goal`（每轨停 `[R]` 于独立分支并写 `.work/morning-digest.md`），
-  但 Root 一旦归档完且偏重、或里程表过 `350K`/`420K`，**仍严禁同窗开新波/新轨（含 `/goal`，须停排后继并刷部分 `.work/morning-digest.md`）**。
+- **薄主控与止损**：多栈大需求优先按栈拆小轨；保持薄主控委托重活，支持单窗连推大轨或已签字的过夜多轨 `/goal`（每轨停 `[R]` 于独立分支并写 `.work/morning-digest.md`）。
+  Root 高上下文仅作人类成本提示、**不因水位停排在途波次或 `/goal`**（触及宿主自动压缩时靠钩子冷恢复按盘面锚点续跑；归档完可在交互态顺手提示可选换窗）。
   单 worker 同错连卡 2 轮即停报 `BLOCKED`；**长命令（`>120s`）必设 `NotificationTimeoutSeconds`**（`/goal` 无人值守 `/swarm` 可挂 `600–900s` + `TimerCondition="any"` 一次性 `schedule`，禁周期 cron）。`integrator` 不替代冷 `e2a-verifier`。
 - **派工透传**（`mentions_only=true`、星型拓扑、2-Fix 止损与本机 `agy-fast --cli` 由 `kratos_hook` 自动兜底）：
   - 全体 worker：展开 `<plugin_dir>` 绝对路径；明确交工边界与待命游标（`since` 传消费批最大 `seq`，禁传自身发帖 `seq`）。

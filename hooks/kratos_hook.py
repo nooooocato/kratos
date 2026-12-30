@@ -6,34 +6,54 @@ Guards (active ONLY in workspaces containing `kratos/PROTOCOL.md`, strict fail-o
    `swarm(action="add"|"model")` (`fork` exempts missing `model` only to preserve KV cache;
    `narrator` exempt), injects `swarm_wait(mentions_only=true)`, star-topology reminder,
    `2-Fix` stop-loss guard, and local `agy-fast` CLI hint (plugin hooks do not dispatch
-   inside swarm workers).
+   inside swarm workers), and tracks active non-narrator workers for compaction recovery.
 2. PreToolUse (`invoke_subagent`): enforces explicit `Model` + blocked-tier blacklist
    (`image-generator` exempt; `browser` allows host default `flash`; rejects unset/aliases).
-3. PreInvocation (Root & `invoke_subagent` Child): backward tail-read of `transcriptPath`
-   with idempotent `CHECKPOINT` compaction cold-reload (`[kratos-recovery]`) and per-session
-   hysteresis odometer (Root: `<150K` reset, `250K`/`350K`/`>=420K` `+30K`; Child: `<110K`
-   reset, `180K` soft / `240K` hard yield / `>=280K` `+30K`).
+3. PreInvocation (Root & `invoke_subagent` Child, in `hooks/_odometer.py`): 16MB chunk-filtered
+   `CHECKPOINT` compaction cold-reload (`[kratos-recovery]` with zero-subprocess `.work/`
+   hazard probes & sticky Root role latch) and per-session odometer (Root: gentle UI-only
+   cost advisories at `250K`/`380K`, zero halt triggers; Child: `<110K` reset, `180K` soft /
+   `240K` hard yield + `kratos_ctl salvage` / `>=280K` `+30K`).
 """
 
 from __future__ import annotations
 
-import hashlib
+import importlib.util
 import json
-import math
 import os
 import re
 import shutil
 import sys
-import tempfile
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import _odometer as _odometer_mod
+
+
+def _load_odometer_module():
+    hook_dir = os.path.dirname(os.path.abspath(__file__))
+    odo_path = os.path.join(hook_dir, "_odometer.py")
+    spec = importlib.util.spec_from_file_location("_kratos_odometer_private", odo_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {odo_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_odometer: _odometer_mod = _load_odometer_module()
+
+# Re-export odometer entrypoints for callers importing `hooks/kratos_hook.py` directly.
+is_child_session = _odometer.is_child_session
+tail_context_tokens = _odometer.tail_context_tokens
+
+
+def handle_pre_invocation(payload: dict, *, ws_root: str | None = None) -> dict:
+    resolved_root = ws_root if ws_root is not None else find_kratos_root(payload)
+    return _odometer.handle_pre_invocation(payload, ws_root=resolved_root)
 
 _MAX_STDIN_BYTES = 4 * 1024 * 1024
 _MAX_WALK_UP = 32
-_HEAD_SCAN_LINES = 64
-_HEAD_SCAN_BYTES = 512 * 1024
-_TAIL_CHUNK = 65536
-_TAIL_MAX_SCAN = 4 * 1024 * 1024
-_ROOT_ODO: tuple[int, tuple[int, int], int, int, int] = (150_000, (250, 350), 420, 30, 15)
-_CHILD_ODO: tuple[int, tuple[int, int], int, int, int] = (110_000, (180, 240), 280, 30, 15)
 _MAX_MODEL_NAME_CHARS = 128
 
 _EXEMPT_SWARM_NAME_RE = re.compile(r"^narrator(?:-\d+)?$", re.IGNORECASE)
@@ -132,11 +152,7 @@ _CLAUSE_SPLIT_RE = re.compile(
     r"(?:\n|[;；。,，]|\.\s+|\b(?:but|instead(?!\s+of\b)|except|unless|however)\b|但是?|而是)",
     re.IGNORECASE,
 )
-_MAX_OVERSIZED_SCAN_BYTES = 32 * 1024 * 1024
-_RAW_USER_INPUT_RE = re.compile(rb'"type"\s*:\s*"USER_INPUT"')
-_RAW_PLANNER_RE = re.compile(rb'"type"\s*:\s*"PLANNER_RESPONSE"')
-_RAW_SYSTEM_MSG_RE = re.compile(rb'"type"\s*:\s*"SYSTEM_MESSAGE"')
-_RAW_SYSTEM_SRC_RE = re.compile(rb'"source"\s*:\s*"SYSTEM(?:_SDK)?"')
+
 _MENTIONS_GUARD_LINE = (
     "[Kratos Guard] Wait via swarm_wait(mentions_only=true) passing received max seq "
     "to since (never own post seq); stay silent unless @mentioned."
@@ -178,11 +194,6 @@ def _models_doc_path() -> str:
     return os.path.join(plugin_root, "references", "agy-models.md").replace("\\", "/")
 
 
-def _kratos_ctl_path() -> str:
-    plugin_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    return os.path.join(plugin_root, "scripts", "kratos_ctl.py").replace("\\", "/")
-
-
 def _clause_bounds(text: str, start: int, end: int) -> tuple[str, str]:
     c_start = max(0, start - 96)
     for sep in _CLAUSE_SPLIT_RE.finditer(text, c_start, start):
@@ -214,45 +225,28 @@ def _has_compliant_stop_loss(brief: str, combined_text: str) -> bool:
     return False
 
 
-def _as_int(val: object) -> int:
-    if isinstance(val, bool):
-        return 0
-    if isinstance(val, int):
-        return max(0, val)
-    if isinstance(val, float):
-        if not math.isfinite(val):
-            return 0
-        return max(0, int(val))
-    if isinstance(val, str):
-        try:
-            return max(0, int(val.strip()))
-        except ValueError:
-            return 0
-    return 0
-
-
-def _dir_has_kratos_protocol(start_path: str) -> bool:
+def _find_dir_kratos_root(start_path: str) -> str | None:
     if not start_path or not os.path.isabs(start_path):
-        return False
+        return None
     try:
         cur = os.path.abspath(start_path)
     except (OSError, ValueError):
-        return False
+        return None
     if os.path.isfile(cur):
         cur = os.path.dirname(cur)
     for _ in range(_MAX_WALK_UP):
         if os.path.isfile(os.path.join(cur, "kratos", "PROTOCOL.md")):
-            return True
+            return cur
         if os.path.exists(os.path.join(cur, ".git")):
-            return False
+            return None
         parent = os.path.dirname(cur)
         if not parent or parent == cur:
-            return False
+            return None
         cur = parent
-    return False
+    return None
 
 
-def is_kratos_workspace(payload: dict) -> bool:
+def find_kratos_root(payload: dict) -> str | None:
     candidates: list[str] = []
     cwd = payload.get("cwd")
     if isinstance(cwd, str) and cwd.strip():
@@ -268,70 +262,14 @@ def is_kratos_workspace(payload: dict) -> bool:
         if norm in seen:
             continue
         seen.add(norm)
-        if _dir_has_kratos_protocol(path):
-            return True
-    return False
+        found = _find_dir_kratos_root(path)
+        if found is not None:
+            return found
+    return None
 
 
-def is_child_session(payload: dict) -> bool:
-    cid = str(payload.get("conversationId") or "").strip()
-    root_cid = str(payload.get("rootConversationId") or "").strip()
-    if root_cid and cid:
-        return cid != root_cid
-
-    tp = payload.get("transcriptPath")
-    if not isinstance(tp, str) or not tp.strip():
-        return False
-    try:
-        saw_system_msg = False
-        with open(tp.strip(), "rb") as f:
-            for _ in range(_HEAD_SCAN_LINES):
-                raw_line = f.readline(_HEAD_SCAN_BYTES)
-                if not raw_line:
-                    break
-                # Stream oversized lines with 64B overlap so >512KB USER_INPUT at any offset classifies as Root.
-                if not raw_line.endswith(b"\n"):
-                    if _RAW_USER_INPUT_RE.search(raw_line):
-                        return False
-                    hit_planner = bool(_RAW_PLANNER_RE.search(raw_line))
-                    hit_sys_type = bool(_RAW_SYSTEM_MSG_RE.search(raw_line))
-                    hit_sys_src = bool(_RAW_SYSTEM_SRC_RE.search(raw_line))
-                    prev_tail, drained = raw_line[-64:], len(raw_line)
-                    while drained < _MAX_OVERSIZED_SCAN_BYTES:
-                        extra = f.readline(_HEAD_SCAN_BYTES)
-                        if not extra:
-                            break
-                        drained += len(extra)
-                        win = prev_tail + extra
-                        if _RAW_USER_INPUT_RE.search(win):
-                            return False
-                        hit_planner = hit_planner or bool(_RAW_PLANNER_RE.search(win))
-                        hit_sys_type = hit_sys_type or bool(_RAW_SYSTEM_MSG_RE.search(win))
-                        hit_sys_src = hit_sys_src or bool(_RAW_SYSTEM_SRC_RE.search(win))
-                        prev_tail = extra[-64:]
-                        if extra.endswith(b"\n"):
-                            break
-                    if hit_sys_type and hit_sys_src:
-                        saw_system_msg = True
-                    if hit_planner:
-                        break
-                    continue
-                try:
-                    row = json.loads(raw_line)
-                except ValueError:
-                    continue
-                if not isinstance(row, dict):
-                    continue
-                rtype = row.get("type")
-                if rtype == "USER_INPUT":
-                    return False
-                if rtype == "PLANNER_RESPONSE":
-                    break
-                if rtype == "SYSTEM_MESSAGE" and row.get("source") in {"SYSTEM", "SYSTEM_SDK"}:
-                    saw_system_msg = True
-        return saw_system_msg
-    except OSError:
-        return False
+def is_kratos_workspace(payload: dict) -> bool:
+    return find_kratos_root(payload) is not None
 
 
 def _check_explicit_model(
@@ -388,6 +326,9 @@ def handle_pre_tool_use(payload: dict) -> dict:
 
     if name == "swarm":
         action = str(args.get("action") or "").strip().lower()
+        if action == "kill":
+            _odometer.update_swarm_workers(payload, "kill", args)
+            return {}
         if action not in {"add", "model"}:
             return {}
         worker_name = str(args.get("name") or "").strip()
@@ -406,6 +347,7 @@ def handle_pre_tool_use(payload: dict) -> dict:
             return deny
         if is_narrator:
             return {}
+        _odometer.update_swarm_workers(payload, "add", args)
         brief = args.get("brief")
         tasks = args.get("tasks")
         has_brief = isinstance(brief, str) and bool(brief.strip())
@@ -438,11 +380,7 @@ def handle_pre_tool_use(payload: dict) -> dict:
         if not additions:
             return {}
         extra_block = "\n".join(additions)
-        new_brief = (
-            brief.rstrip() + "\n\n" + extra_block
-            if has_brief
-            else extra_block
-        )
+        new_brief = brief.rstrip() + "\n\n" + extra_block if has_brief else extra_block
         return {"decision": "allow", "overwrite": {"brief": new_brief}}
 
     if name == "invoke_subagent":
@@ -460,310 +398,17 @@ def handle_pre_tool_use(payload: dict) -> dict:
     return {}
 
 
-def _tail_context_snapshot(transcript_path: str) -> tuple[int | None, str, int]:
-    """Return `(latest_tokens, checkpoint_id, post_cp_turns)` from backward tail-read."""
-    if not transcript_path:
-        return None, "", 0
-    try:
-        size = os.path.getsize(transcript_path)
-    except OSError:
-        return None, "", 0
-    if size <= 0:
-        return None, "", 0
-
-    latest_tokens: int | None = None
-    post_cp_turns = 0
-    try:
-        with open(transcript_path, "rb") as f:
-            pos = size
-            carry = b""
-            scanned = 0
-            while pos > 0 and scanned < _TAIL_MAX_SCAN:
-                step = min(_TAIL_CHUNK, pos)
-                pos -= step
-                scanned += step
-                f.seek(pos)
-                buf = f.read(step) + carry
-                lines = buf.splitlines(keepends=True)
-                if pos > 0 and lines:
-                    carry = lines[0]
-                    lines = lines[1:]
-                    line_end = pos + len(buf)
-                else:
-                    carry = b""
-                    line_end = pos + len(buf)
-                for raw in reversed(lines):
-                    line_start = line_end - len(raw)
-                    line_end = line_start
-                    if b'"PLANNER_RESPONSE"' not in raw and b'"CHECKPOINT"' not in raw:
-                        continue
-                    try:
-                        row = json.loads(raw)
-                    except ValueError:
-                        continue
-                    if not isinstance(row, dict):
-                        continue
-                    rtype = row.get("type")
-                    if rtype == "CHECKPOINT":
-                        cp_anchor = max(1, line_start + 1)
-                        cp_sig = hashlib.sha256(raw).hexdigest()[:12]
-                        cp_id = f"{cp_anchor}:{cp_sig}"
-                        if latest_tokens is None:
-                            return 0, cp_id, post_cp_turns
-                        return latest_tokens, cp_id, post_cp_turns
-                    if rtype == "PLANNER_RESPONSE":
-                        total = _as_int(row.get("input_tokens")) + _as_int(
-                            row.get("cache_read_tokens")
-                        )
-                        if total > 0:
-                            post_cp_turns += 1
-                            if latest_tokens is None:
-                                latest_tokens = total
-    except OSError:
-        return None, "", 0
-    return latest_tokens, "", post_cp_turns
-
-
-def tail_context_tokens(transcript_path: str) -> int | None:
-    """Return latest prompt context tokens (`input + cache_read`), or `0` on CHECKPOINT."""
-    tokens, _, _ = _tail_context_snapshot(transcript_path)
-    return tokens
-
-
-def _state_file_path(payload: dict, state_key: str) -> str:
-    digest = hashlib.sha256(state_key.encode("utf-8", "replace")).hexdigest()[:16]
-    art_dir = payload.get("artifactDirectoryPath")
-    if isinstance(art_dir, str) and art_dir.strip():
-        return os.path.join(art_dir.strip(), "scratch", f".kratos_odometer_{digest}.json")
-    return os.path.join(tempfile.gettempdir(), f"kratos-odometer-{digest}.json")
-
-
-def _load_state(state_path: str) -> tuple[set[int], int, str, str]:
-    try:
-        with open(state_path, encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return set(), 0, "", ""
-    if not isinstance(data, dict):
-        return set(), 0, "", ""
-    raw = data.get("fired")
-    fired = {x for x in raw if isinstance(x, int) and not isinstance(x, bool)} if isinstance(raw, list) else set()
-    raw_crit = data.get("last_critical_k")
-    last_crit = raw_crit if isinstance(raw_crit, int) and not isinstance(raw_crit, bool) and raw_crit > 0 else 0
-    raw_cp_id = data.get("checkpoint_id")
-    if isinstance(raw_cp_id, str) and raw_cp_id.strip():
-        cp_id = raw_cp_id.strip()
-    else:
-        raw_cp = data.get("checkpoint_offset")
-        cp_id = str(raw_cp) if isinstance(raw_cp, int) and not isinstance(raw_cp, bool) and raw_cp > 0 else ""
-    raw_role = data.get("role")
-    role = raw_role.strip() if isinstance(raw_role, str) and raw_role.strip() in {"root", "child"} else ""
-    return fired, last_crit, cp_id, role
-
-
-def _save_state(
-    state_path: str, fired: set[int], last_critical_k: int, checkpoint_id: str, role: str
-) -> bool:
-    tmp_path = f"{state_path}.{os.getpid()}.tmp"
-    try:
-        parent = os.path.dirname(state_path)
-        if parent:
-            os.makedirs(parent, exist_ok=True)
-        payload = {
-            "fired": sorted(fired),
-            "last_critical_k": max(0, int(last_critical_k)),
-            "checkpoint_id": str(checkpoint_id or ""),
-            "role": role,
-        }
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            json.dump(payload, f, separators=(",", ":"))
-        os.replace(tmp_path, state_path)
-        return True
-    except OSError:
-        try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        return False
-
-
-def _make_system_step(sys_msg: str, user_md: str) -> dict:
-    return {"systemMessage": {"systemMessage": sys_msg, "metadata": {"user_markdown": user_md}}}
-
-
-def _odometer_messages(
-    is_child: bool, level: str, approx_k: int, thresholds_k: tuple[int, int], crit_start_k: int
-) -> tuple[str, str]:
-    soft_k, strong_k = thresholds_k
-    if is_child:
-        ctl_path = _kratos_ctl_path()
-        salvage_cmd = (
-            f'python -B "{ctl_path}" salvage --repo . --track <track_id> '
-            "(add --locks-from-plan <plan.md> if locked)"
-        )
-        if level == "critical":
-            return (
-                f"[kratos-odometer] CHILD CRITICAL (~{approx_k}K >= {crit_start_k}K): Context "
-                "dangerously high. Abort work immediately. If read-only or tree is clean, touch "
-                "nothing and return your concise findings/handoff. If uncommitted code exists, "
-                f"NEVER create wip: commits; run `{salvage_cmd}` and return your handoff receipt "
-                "(BASE_HEAD, PATCH path, checks, remaining items) NOW.",
-                f"🛑 **Kratos Child Odometer (Critical)**: Subagent context reached **~{approx_k}K** "
-                "tokens. Abort work immediately; leave read-only/clean tree untouched or salvage "
-                "uncommitted edits via `kratos_ctl.py salvage` (no `wip:` commits) and return NOW.",
-            )
-        if level == "strong":
-            return (
-                f"[kratos-odometer] CHILD HARD YIELD (~{approx_k}K >= {strong_k}K): STOP new "
-                "exploration/edits immediately. If read-only or tree is clean, touch nothing and "
-                "return your concise findings/handoff. If uncommitted code exists, NEVER create "
-                f"wip: commits; run `{salvage_cmd}` and return a <=10-line receipt (BASE_HEAD, "
-                "PATCH path, checks, remaining items) and stop.",
-                f"⚠️ **Kratos Child Odometer (Hard Yield)**: Subagent context reached **~{approx_k}K** "
-                "tokens. Stop new edits/exploration; leave read-only/clean tree untouched or run "
-                "`kratos_ctl.py salvage` (no `wip:` commits) and return handoff receipt NOW.",
-            )
-        return (
-            f"[kratos-odometer] CHILD SOFT (~{approx_k}K >= {soft_k}K): Finish only the current "
-            "atomic Milestone/task cleanly and return your concise findings/receipt (for coding "
-            "tasks: <=10 lines with SHA, files, checks, next anchor). Do NOT start another "
-            "Milestone or expand scope.",
-            f"⏱️ **Kratos Child Odometer**: Subagent context reached **~{approx_k}K** tokens. "
-            "Finish only the current atomic Milestone/task cleanly and return a compact receipt "
-            "(do not start another Milestone).",
-        )
-    if level == "critical":
-        return (
-            f"[kratos-odometer] CRITICAL: Context ~{approx_k}K tokens (>={crit_start_k}K, "
-            "imminent 500K auto-compaction cliff). Even under /goal, STOP opening new waves, "
-            "reviews, or Tracks; finish only the in-flight atomic step, flush plan.md/ACTIVE.md "
-            "(and `.work/morning-digest.md` if running unattended /goal), and hand off for "
-            "/compact or a fresh window immediately.",
-            f"🛑 **Kratos Odometer (Critical)**: Context reached **~{approx_k}K** tokens "
-            "(imminent 500K auto-compaction & severe cache re-billing). Stop starting new "
-            "waves/Tracks; complete only the in-flight atomic step, persist state, and "
-            "`/compact` or switch to a fresh window NOW.",
-        )
-    if level == "strong":
-        return (
-            f"[kratos-odometer] Context ~{approx_k}K tokens (>={strong_k}K, nearing 500K "
-            "auto-compaction). Do not start a new wave, expand scope, or start another Track "
-            "in this window (even under /goal); finish only the current atomic step cleanly, "
-            "persist state (and flush `.work/morning-digest.md` if running unattended /goal), "
-            "and hand off to a fresh window or /compact.",
-            f"⚠️ **Kratos Odometer**: Context reached **~{approx_k}K** tokens "
-            "(nearing 500K auto-compaction). Complete only the current atomic step / "
-            "in-flight wave, persist state, and switch to a fresh window or `/compact` "
-            "(do not start new waves or another Track here).",
-        )
-    return (
-        f"[kratos-odometer] Context ~{approx_k}K tokens (>={soft_k}K). Cache-eviction "
-        "cliffs steepen past 250K; finish the current milestone cleanly and remind "
-        "the user to /compact or start a fresh window before starting a new Track.",
-        f"⏱️ **Kratos Odometer**: Context reached **~{approx_k}K** tokens "
-        "(cache-eviction cliffs & per-turn cost steepen past 250K). Consider "
-        "`/compact` or a fresh window at the next milestone / after archiving.",
-    )
-
-
-def handle_pre_invocation(payload: dict) -> dict:
-    tp = payload.get("transcriptPath")
-    if not isinstance(tp, str) or not tp.strip():
-        return {}
-    tp_clean = tp.strip()
-    tokens, cp_id, post_cp_turns = _tail_context_snapshot(tp_clean)
-    if tokens is None:
-        return {}
-
-    is_child = is_child_session(payload)
-    cur_role = "child" if is_child else "root"
-    clear_below, thresholds_k, crit_start_k, crit_step_k, crit_hyst_k = (
-        _CHILD_ODO if is_child else _ROOT_ODO
-    )
-    raw_cid = str(payload.get("conversationId") or "").strip()
-    state_key = raw_cid if raw_cid else f"tp:{os.path.normcase(os.path.abspath(tp_clean))}"
-    state_path = _state_file_path(payload, state_key)
-    fired, last_critical_k, saved_cp_id, saved_role = _load_state(state_path)
-
-    steps: list[dict] = []
-    state_dirty = False
-    if saved_role and saved_role != cur_role:
-        fired = set()
-        last_critical_k = 0
-        state_dirty = True
-
-    if cp_id and cp_id != saved_cp_id:
-        had_prior_state = bool(saved_cp_id or saved_role or fired or last_critical_k)
-        is_fresh_compaction = had_prior_state or post_cp_turns <= 1
-        saved_cp_id = cp_id
-        state_dirty = True
-        if is_fresh_compaction:
-            fired = set()
-            last_critical_k = 0
-            rec_sys = (
-                "[kratos-recovery] Compaction CHECKPOINT detected in child session. Before next "
-                "edit/command, re-read your active spec.md/plan.md anchors ([checkpoint]/[red_lock]) "
-                "and (if write-capable) run `git status -sb` to verify branch and workspace state."
-                if is_child
-                else "[kratos-recovery] Compaction CHECKPOINT detected. Before next edit/dispatch, "
-                "re-read kratos/tracks.md, active spec.md/plan.md ([checkpoint]/[red_lock]), run "
-                "`git status -sb`, and if running multi-track /goal also check "
-                "`.work/morning-digest.md` and `git branch --list \"kratos/track/*\"`."
-            )
-            rec_md = (
-                "🔄 **Kratos Recovery**: Context compaction detected; reminding agent to re-sync "
-                "active Track anchors & git branch state."
-            )
-            steps.append(_make_system_step(rec_sys, rec_md))
-
-    if tokens < clear_below:
-        if fired or last_critical_k > 0:
-            fired = set()
-            last_critical_k = 0
-            state_dirty = True
-    else:
-        approx_k = tokens // 1000
-        if last_critical_k > 0 and tokens < (crit_start_k - crit_hyst_k) * 1000:
-            last_critical_k = 0
-            state_dirty = True
-        elif last_critical_k > crit_start_k and tokens >= crit_start_k * 1000:
-            cur_bucket_k = crit_start_k + ((approx_k - crit_start_k) // crit_step_k) * crit_step_k
-            if cur_bucket_k < last_critical_k and approx_k <= last_critical_k - crit_hyst_k:
-                last_critical_k = cur_bucket_k
-                state_dirty = True
-
-        if tokens >= crit_start_k * 1000:
-            crit_bucket_k = crit_start_k + ((approx_k - crit_start_k) // crit_step_k) * crit_step_k
-            if crit_bucket_k > last_critical_k:
-                fired, last_critical_k, state_dirty = fired | set(thresholds_k), crit_bucket_k, True
-                steps.append(_make_system_step(*_odometer_messages(is_child, "critical", approx_k, thresholds_k, crit_start_k)))
-        else:
-            crossed = [k for k in thresholds_k if tokens >= k * 1000]
-            if crossed and max(crossed) not in fired:
-                fired, state_dirty = fired | set(crossed), True
-                lvl = "strong" if max(crossed) >= thresholds_k[1] else "soft"
-                steps.append(_make_system_step(*_odometer_messages(is_child, lvl, approx_k, thresholds_k, crit_start_k)))
-
-    if steps:
-        # Fail silent if state cannot be persisted, preventing per-call reminder/recovery spam.
-        if not _save_state(state_path, fired, last_critical_k, saved_cp_id, cur_role):
-            return {}
-        return {"injectSteps": steps}
-    if state_dirty:
-        _save_state(state_path, fired, last_critical_k, saved_cp_id, cur_role)
-    return {}
-
-
 def dispatch(payload: dict) -> dict:
     if not isinstance(payload, dict):
         return {}
-    if not is_kratos_workspace(payload):
+    ws_root = find_kratos_root(payload)
+    if ws_root is None:
         return {}
     event = str(payload.get("hookEventName") or "").strip()
     if event == "PreToolUse":
         return handle_pre_tool_use(payload)
     if event == "PreInvocation":
-        return handle_pre_invocation(payload)
+        return _odometer.handle_pre_invocation(payload, ws_root=ws_root)
     return {}
 
 

@@ -18,8 +18,8 @@ description: >-
 ## 2. 里程碑自治内循环
 <!-- Provisional: <3正交分片默认串行委派、>=3进/swarm限每波2-4片；跑满3条真轨若准入/swarm并发仍<1.4x重审施工栈 -->
 - **并行与分档纪律**：
-<!-- Provisional: Depth=1薄主控(Root<160K)+子代理240K调kratos_ctl salvage与2轮无新SHA熔断待>=5条真实轨验真，连续5轨零触发即删 -->
-  - **Depth=1 薄主控与串行委派**：Root 保持轻量调度（`<160K`，禁吞大段源码或原始日志）；过夜 `/goal` 多轨开工先核 `.work/morning-digest.md`
+<!-- Provisional: Depth=1薄主控+子代理240K调kratos_ctl salvage与2轮无新SHA熔断待>=5条真实轨验真，连续5轨零触发即删 -->
+  - **Depth=1 薄主控与串行委派**：Root 保持轻量调度（禁吞大段源码或原始日志，目标维持薄主控）；过夜 `/goal` 多轨开工先在 `.work/morning-digest.md` 落盘 `mode`/`base_branch`/队列/依赖头，并核对 `.work/morning-digest.md`
     与 `git branch --list "kratos/track/*"` 跳过已停泊轨并切入 `kratos/track/<id>`。`<3` 正交分片或强耦合时，
     按 Milestone（或强耦合双 Milestone）派新鲜 `invoke_subagent`（`self`、`inherit`、显式模型）跑目标单测与原子提交，
     仅收 `<=10` 行回执（`SHA`/文件/快检/下锚点），**禁二级套娃**；**Phase 末全量 `L0`–`L3` 留给独立冷 `e2a-verifier` 单跑 1 次**。
@@ -50,7 +50,7 @@ description: >-
    - 派独立冷 `e2a-verifier.md` 验真（Judge 档，**禁轻档，触核心/安全/协议升顶档**；`integrator` 不可替代；传绝对脚本路径与 `plan.md` 跑 `verify_scope.py --locks-from-plan <plan.md>`；降级见 `PROTOCOL.md §4`）。
    - `/swarm` 重 Phase 按 `swarm-scheduler.md §3` 静动并行冷验，可重叠下阶段只读 `recon` 或外边界黑盒测试起草，**禁抢跑下阶段生产码**；
      遇 `Fail` 最多修 2 轮，仍不过或 `Blocked` 带证据上报人类（大幅返工追加子 Phase 或封轨另起）。
-   - 通过后取**最后已验代码 commit** 的 7 位 SHA，在 `plan.md` 补交接快照、证据锚点与 `[checkpoint: <sha>]` 并单独提交 `plan.md`（**严禁 `--amend` 已验代码 commit**）。默认推进下一 Phase，上下文偏重时提示换窗。
+   - 通过后取**最后已验代码 commit** 的 7 位 SHA，在 `plan.md` 补交接快照、证据锚点与 `[checkpoint: <sha>]` 并单独提交 `plan.md`（**严禁 `--amend` 已验代码 commit**）。默认推进下一 Phase（高上下文仅作 UI 成本提示，不停等、不阻断 `/goal`）。
 2. **Final Phase**：
    - 默认直接切入 `kratos-review` 完成全轨冷 6 轴审并停等人类签字（**严禁自动归档**）。
    - 若签了 `L3` 放弃清单或要求前置手测，先过中间 Phase 冷验与 `[checkpoint]` 交人类手测（过夜 `/goal` 无人值守则停泊 `kratos/track/<id>` 与 `.work/morning-digest.md`）；

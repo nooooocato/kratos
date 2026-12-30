@@ -1,0 +1,684 @@
+#!/usr/bin/env python3
+"""Unit & red-team tests for Kratos compaction recovery, role latch, swarm sentinels, and tail scanning."""
+
+from __future__ import annotations
+
+import hashlib
+from pathlib import Path
+import tempfile
+import unittest
+
+from hook_fixture import make_kratos_ws, run_hook, write_jsonl
+
+
+class KratosHookRecoveryTests(unittest.TestCase):
+    def test_root_recovery_sticky_latch_work_hazards_swarm_tracking_and_16mb_tail(self) -> None:
+        """P0-1 sticky Root latch, P0-2 conditional .work/ & /swarm probes, P1-3 Turn-1 persist & 16MB tail."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            art = root / "art_p0"
+
+            # Linked worktree (.git is a file, cwd is nested subdir)
+            ws = root / "linked-wt"
+            ws.mkdir()
+            (ws / ".git").write_text("gitdir: /fake/git/worktrees/linked-wt\n", encoding="utf-8")
+            (ws / "kratos").mkdir()
+            (ws / "kratos" / "PROTOCOL.md").write_text("# Kratos\n", encoding="utf-8")
+            nested_cwd = ws / "src" / "pkg"
+            nested_cwd.mkdir(parents=True)
+
+            # 1. [P0-1 + P1-3] Turn-1 at 30K (rootConversationId omitted) latches role="root" to disk.
+            #    Post-compaction transcript rewrite starting at CHECKPOINT -> SYSTEM_MESSAGE -> 245K/285K
+            #    (no USER_INPUT) MUST stay Root (NEVER flip to Child 240K/280K abort!) AND recover even with 3 post-CP turns.
+            tp_sticky = root / "sticky_root.jsonl"
+            write_jsonl(tp_sticky, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "/goal run all tracks"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 30000, "cache_read_tokens": 0},
+            ])
+            rc_t1, out_t1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(nested_cwd),
+                "conversationId": "sticky-root-cid",
+                "transcriptPath": str(tp_sticky),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_t1, 0)
+            self.assertEqual(out_t1, {})
+
+            # Rewrite transcript without USER_INPUT + 3 post-CP turns landing at 245K
+            write_jsonl(tp_sticky, [
+                {"step_index": 0, "type": "CHECKPOINT", "content": "rewritten-compaction"},
+                {"step_index": 1, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "timer wakeup"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 120000, "cache_read_tokens": 0},
+                {"step_index": 3, "type": "PLANNER_RESPONSE", "input_tokens": 180000, "cache_read_tokens": 0},
+                {"step_index": 4, "type": "PLANNER_RESPONSE", "input_tokens": 245000, "cache_read_tokens": 0},
+            ])
+            rc_rw, out_rw = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(nested_cwd),
+                "conversationId": "sticky-root-cid",
+                "transcriptPath": str(tp_sticky),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_rw, 0)
+            self.assertEqual(len(out_rw.get("injectSteps", [])), 1)
+            rw_txt = out_rw["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("[kratos-recovery]", rw_txt)
+            self.assertNotIn("child session", rw_txt)
+            self.assertNotIn("CHILD", rw_txt)
+
+            # Climb to 285K -> Root gentle 250K advisory (NEVER CHILD CRITICAL 280K!)
+            write_jsonl(tp_sticky, [
+                {"step_index": 0, "type": "CHECKPOINT", "content": "rewritten-compaction"},
+                {"step_index": 1, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "timer wakeup"},
+                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 285000, "cache_read_tokens": 0},
+            ])
+            rc_hi, out_hi = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(nested_cwd),
+                "conversationId": "sticky-root-cid",
+                "transcriptPath": str(tp_sticky),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_hi, 0)
+            hi_txt = out_hi["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("Info only", hi_txt)
+            self.assertNotIn("CHILD", hi_txt)
+
+            # 2. [P0-1] Head-CHECKPOINT guard on brand-new state defaults safely to Root; established Child stays Child
+            tp_head_cp = root / "head_cp_new.jsonl"
+            write_jsonl(tp_head_cp, [
+                {"step_index": 0, "type": "CHECKPOINT", "content": "compacted-head"},
+                {"step_index": 1, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "wakeup"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 245000, "cache_read_tokens": 0},
+            ])
+            rc_hc, out_hc = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(nested_cwd),
+                "conversationId": "head-cp-new",
+                "transcriptPath": str(tp_head_cp),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_hc, 0)
+            self.assertNotIn("child session", out_hc["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertNotIn("CHILD", out_hc["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            tp_child_rw = root / "child_rw.jsonl"
+            write_jsonl(tp_child_rw, [
+                {"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "child prompt"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 40000, "cache_read_tokens": 0},
+            ])
+            rc_c1, out_c1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(nested_cwd),
+                "conversationId": "established-child",
+                "transcriptPath": str(tp_child_rw),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_c1, 0)
+            self.assertEqual(out_c1, {})
+            write_jsonl(tp_child_rw, [
+                {"step_index": 0, "type": "CHECKPOINT", "content": "child-rewritten"},
+                {"step_index": 1, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "resume"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 245000, "cache_read_tokens": 0},
+            ])
+            rc_c2, out_c2 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(nested_cwd),
+                "conversationId": "established-child",
+                "transcriptPath": str(tp_child_rw),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_c2, 0)
+            self.assertEqual(len(out_c2["injectSteps"]), 2)
+            self.assertIn("child session", out_c2["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("CHILD HARD YIELD", out_c2["injectSteps"][1]["systemMessage"]["systemMessage"])
+
+            # 3. [P0-2] Conditional .work/ hazard probes (salvage + index + prev, integrator, morning-digest) & injection sanitization
+            (ws / ".work" / "track-a").mkdir(parents=True)
+            (ws / ".work" / "track-a" / "salvage.patch").write_text("diff\n", encoding="utf-8")
+            (ws / ".work" / "track-a" / "salvage.index.patch").write_text("idx\n", encoding="utf-8")
+            (ws / ".work" / "track-a" / "salvage.prev.patch").write_text("diff0\n", encoding="utf-8")
+            bad_dir = ws / ".work" / "bad; echo injected"
+            bad_dir.mkdir(parents=True)
+            (bad_dir / "salvage.patch").write_text("diff\n", encoding="utf-8")
+            (ws / ".work" / "integrator").mkdir(parents=True)
+            # 70 historical .log files + leftover manifest.json MUST NOT starve active sentinels or cause false /swarm alerts
+            for i in range(70):
+                (ws / ".work" / "integrator" / f"merge-{i:03d}.log").write_text("ok\n", encoding="utf-8")
+            (ws / ".work" / "integrator" / "manifest.json").write_text("{}\n", encoding="utf-8")
+            (ws / ".work" / "integrator" / "wave-inflight.json").write_text("{}\n", encoding="utf-8")
+            (ws / ".work" / "integrator" / "red-token-abc.json").write_text("{}\n", encoding="utf-8")
+            (ws / ".work" / "morning-digest.md").write_text("mode: unattended-goal\n", encoding="utf-8")
+
+            # Track sharded swarm add -> base-name kill lifecycle in lock-free sentinel dir
+            sw_cid = "swarm-hazard-cid"
+            rc_add, _ = run_hook({
+                "hookEventName": "PreToolUse",
+                "cwd": str(nested_cwd),
+                "conversationId": sw_cid,
+                "artifactDirectoryPath": str(art),
+                "toolCall": {
+                    "name": "swarm",
+                    "args": {
+                        "action": "add",
+                        "name": "coder",
+                        "model": "Gemini Helium (High)",
+                        "brief": "Do shard.",
+                        "tasks": ["Shard A", "Shard B"],
+                    },
+                },
+            })
+            self.assertEqual(rc_add, 0)
+            # Invalid/reserved names rejected from swarm tracking
+            for bogus in ("all", "coordinator", "coordinator-1", "a" * 80):
+                run_hook({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(nested_cwd),
+                    "conversationId": sw_cid,
+                    "artifactDirectoryPath": str(art),
+                    "toolCall": {
+                        "name": "swarm",
+                        "args": {"action": "add", "name": bogus, "model": "Gemini Helium (High)", "brief": "x"},
+                    },
+                })
+
+            tp_haz = root / "haz.jsonl"
+            write_jsonl(tp_haz, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "run"},
+                {"step_index": 1, "type": "CHECKPOINT", "content": "cp-haz-1"},
+            ])
+            rc_h1, out_h1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(nested_cwd),
+                "conversationId": sw_cid,
+                "rootConversationId": sw_cid,
+                "transcriptPath": str(tp_haz),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_h1, 0)
+            h1_txt = out_h1["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("workers=coder-1,coder-2", h1_txt)
+            self.assertNotIn("coordinator", h1_txt.split("workers=")[1].split(")")[0])
+            self.assertIn("wave-inflight.json", h1_txt)
+            self.assertIn("red-token-abc.json", h1_txt)
+            self.assertNotIn("manifest.json", h1_txt)
+            self.assertIn('swarm(action="status") + read_board', h1_txt)
+            self.assertIn("+salvage.index.patch", h1_txt)
+            self.assertIn("+salvage.prev.patch -> verify 2-round BLOCKED limit", h1_txt)
+            self.assertIn(".work/<unsafe-track-dir>/salvage.patch", h1_txt)
+            self.assertNotIn("echo injected", h1_txt)
+            self.assertIn("ONLY if THIS session is running unattended /goal", h1_txt)
+            self.assertIn('git branch --list "kratos/track/*"', h1_txt)
+            self.assertIn("HITL-1..4 gates", h1_txt)
+
+            # Group kill by base name ("coder") + removing true sentinels (leaving manifest.json!) clears /swarm clause
+            rc_k, out_k = run_hook({
+                "hookEventName": "PreToolUse",
+                "cwd": str(nested_cwd),
+                "conversationId": sw_cid,
+                "artifactDirectoryPath": str(art),
+                "toolCall": {"name": "swarm", "args": {"action": "kill", "name": "coder"}},
+            })
+            self.assertEqual(rc_k, 0)
+            self.assertEqual(out_k, {})
+            (ws / ".work" / "integrator" / "wave-inflight.json").unlink()
+            (ws / ".work" / "integrator" / "red-token-abc.json").unlink()
+            write_jsonl(tp_haz, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "run"},
+                {"step_index": 1, "type": "CHECKPOINT", "content": "cp-haz-1"},
+                {"step_index": 2, "type": "CHECKPOINT", "content": "cp-haz-2"},
+            ])
+            rc_h2, out_h2 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(nested_cwd),
+                "conversationId": sw_cid,
+                "rootConversationId": sw_cid,
+                "transcriptPath": str(tp_haz),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_h2, 0)
+            h2_txt = out_h2["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("[kratos-recovery]", h2_txt)
+            self.assertNotIn('swarm(action="status")', h2_txt)
+
+            # 4. [P1-3] 6MB burst + 16.5MB single non-matching tail line STILL caught cleanly in O(N) time
+            tp_16mb = root / "cp_burst_16_5mb.jsonl"
+            write_jsonl(tp_16mb, [
+                {"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "child"},
+                {"step_index": 1, "type": "CHECKPOINT", "content": "cp-16mb"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 295000, "cache_read_tokens": 0},
+                {"step_index": 3, "type": "GENERIC", "content": "x" * 16_500_000},
+            ])
+            rc_16m, out_16m = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(nested_cwd),
+                "conversationId": "burst-16mb-cid",
+                "rootConversationId": "root-parent-cid",
+                "transcriptPath": str(tp_16mb),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_16m, 0)
+            self.assertEqual(len(out_16m.get("injectSteps", [])), 2)
+            self.assertIn("[kratos-recovery]", out_16m["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("CHILD CRITICAL", out_16m["injectSteps"][1]["systemMessage"]["systemMessage"])
+
+    def test_redteam_v173_turn1_tokens_none_latch_parallel_swarm_eof_newline_postcp_380k_legacy_and_import_hijack(self) -> None:
+        """Regressions from zero-context Red-Team PoCs (P0-1, P1-1, P1-3, P1-4, P2-1)."""
+        from concurrent.futures import ThreadPoolExecutor
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = make_kratos_ws(root)
+            art = root / "art_rt"
+
+            # 1. [P0-1 PoC-1A] Real Turn-1 Child (tokens is None: only SYSTEM_MESSAGE) MUST latch role="child"
+            #    so rewritten [CHECKPOINT, SYSTEM_MESSAGE, 285K] stays Child (NEVER flips into sticky Root!).
+            tp_c1 = root / "real_turn1_child.jsonl"
+            write_jsonl(tp_c1, [{"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "task"}])
+            rc1, out1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "real-t1-child",
+                "transcriptPath": str(tp_c1),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc1, 0)
+            self.assertEqual(out1, {})
+            write_jsonl(tp_c1, [
+                {"step_index": 0, "type": "CHECKPOINT", "content": "child-cp"},
+                {"step_index": 1, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "resume"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 285000, "cache_read_tokens": 0},
+            ])
+            rc2, out2 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "real-t1-child",
+                "transcriptPath": str(tp_c1),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc2, 0)
+            self.assertEqual(len(out2.get("injectSteps", [])), 2)
+            self.assertIn("child session", out2["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("CHILD CRITICAL", out2["injectSteps"][1]["systemMessage"]["systemMessage"])
+
+            # 2. [P0-1 PoC-1B] Real Turn-1 Root (tokens is None: only USER_INPUT) latches role="root" + has_cp_epoch,
+            #    so Turn-1 compaction with >=2 post-CP turns STILL fires [kratos-recovery]!
+            tp_r1 = root / "real_turn1_root.jsonl"
+            write_jsonl(tp_r1, [{"step_index": 0, "type": "USER_INPUT", "content": "/goal"}])
+            self.assertEqual(
+                run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": "real-t1-root",
+                    "transcriptPath": str(tp_r1),
+                    "artifactDirectoryPath": str(art),
+                }),
+                (0, {}),
+            )
+            write_jsonl(tp_r1, [
+                {"step_index": 0, "type": "CHECKPOINT", "content": "t1-cp"},
+                {"step_index": 1, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "wakeup"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 110000, "cache_read_tokens": 0},
+                {"step_index": 3, "type": "PLANNER_RESPONSE", "input_tokens": 120000, "cache_read_tokens": 0},
+            ])
+            rc_r2, out_r2 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "real-t1-root",
+                "transcriptPath": str(tp_r1),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_r2, 0)
+            self.assertEqual(len(out_r2.get("injectSteps", [])), 1)
+            self.assertIn("[kratos-recovery]", out_r2["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertNotIn("child session", out_r2["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 3. [P1-1 PoC-4A/4B] 6 parallel PreToolUse(swarm add) calls persist ALL 6 workers without loss; kill("all") clears all
+            par_cid = "parallel-swarm-cid"
+
+            def add_worker(i: int) -> int:
+                rc_w, _ = run_hook({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "conversationId": par_cid,
+                    "artifactDirectoryPath": str(art),
+                    "toolCall": {
+                        "name": "swarm",
+                        "args": {"action": "add", "name": f"worker-{i}", "model": "Gemini Helium (High)", "brief": "go"},
+                    },
+                })
+                return rc_w
+
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                self.assertEqual(list(pool.map(add_worker, range(6))), [0] * 6)
+
+            tp_par = root / "par_cp.jsonl"
+            write_jsonl(tp_par, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+                {"step_index": 1, "type": "CHECKPOINT", "content": "par-cp-1"},
+            ])
+            rc_p1, out_p1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": par_cid,
+                "rootConversationId": par_cid,
+                "transcriptPath": str(tp_par),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_p1, 0)
+            self.assertIn(
+                "workers=worker-0,worker-1,worker-2,worker-3,worker-4,worker-5",
+                out_p1["injectSteps"][0]["systemMessage"]["systemMessage"],
+            )
+            run_hook({
+                "hookEventName": "PreToolUse",
+                "cwd": str(ws),
+                "conversationId": par_cid,
+                "artifactDirectoryPath": str(art),
+                "toolCall": {"name": "swarm", "args": {"action": "kill", "name": "all"}},
+            })
+            write_jsonl(tp_par, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+                {"step_index": 1, "type": "CHECKPOINT", "content": "par-cp-1"},
+                {"step_index": 2, "type": "CHECKPOINT", "content": "par-cp-2"},
+            ])
+            rc_p2, out_p2 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": par_cid,
+                "rootConversationId": par_cid,
+                "transcriptPath": str(tp_par),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_p2, 0)
+            self.assertNotIn('swarm(action="status")', out_p2["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 4. [P1-3] Appending newline to EOF CHECKPOINT MUST NOT mutate cp_sig or trigger duplicate recovery
+            tp_eof = root / "eof_nl.jsonl"
+            cp_line = '{"step_index":1,"type":"CHECKPOINT","content":"eof"}'
+            tp_eof.write_text('{"step_index":0,"type":"USER_INPUT","content":"x"}\n' + cp_line, encoding="utf-8")
+            rc_e1, out_e1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "eof-nl-cid",
+                "rootConversationId": "eof-nl-cid",
+                "transcriptPath": str(tp_eof),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_e1, 0)
+            self.assertIn("[kratos-recovery]", out_e1["injectSteps"][0]["systemMessage"]["systemMessage"])
+            tp_eof.write_text('{"step_index":0,"type":"USER_INPUT","content":"x"}\n' + cp_line + "\n", encoding="utf-8")
+            rc_e2, out_e2 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "eof-nl-cid",
+                "rootConversationId": "eof-nl-cid",
+                "transcriptPath": str(tp_eof),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_e2, 0)
+            self.assertEqual(out_e2, {})
+
+            # 5. [P2-1A] Post-CP >=380K suppresses odometer on recovery turn AND still fires gentle 380K on next turn
+            tp_390 = root / "post_cp_390.jsonl"
+            write_jsonl(tp_390, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+                {"step_index": 1, "type": "CHECKPOINT", "content": "cp-390"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 390000, "cache_read_tokens": 0},
+            ])
+            rc_390_1, out_390_1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "post-cp-390",
+                "rootConversationId": "post-cp-390",
+                "transcriptPath": str(tp_390),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_390_1, 0)
+            self.assertEqual(len(out_390_1["injectSteps"]), 1)
+            self.assertIn("[kratos-recovery]", out_390_1["injectSteps"][0]["systemMessage"]["systemMessage"])
+            write_jsonl(tp_390, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+                {"step_index": 1, "type": "CHECKPOINT", "content": "cp-390"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 390000, "cache_read_tokens": 0},
+                {"step_index": 3, "type": "PLANNER_RESPONSE", "input_tokens": 395000, "cache_read_tokens": 0},
+            ])
+            rc_390_2, out_390_2 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "post-cp-390",
+                "rootConversationId": "post-cp-390",
+                "transcriptPath": str(tp_390),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_390_2, 0)
+            self.assertEqual(len(out_390_2["injectSteps"]), 1)
+            self.assertIn("395K", out_390_2["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 6. [P2-1B] Legacy v1.7.0 state {"fired":[250,350]} MUST NOT falsely fire recovery on 10-turn-old CHECKPOINT
+            leg_cid = "legacy-stale-cp"
+            scratch = art / "scratch"
+            scratch.mkdir(parents=True, exist_ok=True)
+            digest = hashlib.sha256(leg_cid.encode("utf-8")).hexdigest()[:16]
+            (scratch / f".kratos_odometer_{digest}.json").write_text('{"fired":[250,350]}', encoding="utf-8")
+            tp_leg = root / "legacy_stale.jsonl"
+            write_jsonl(
+                tp_leg,
+                [{"step_index": 0, "type": "USER_INPUT", "content": "go"}, {"step_index": 1, "type": "CHECKPOINT", "content": "old"}]
+                + [{"step_index": i + 2, "type": "PLANNER_RESPONSE", "input_tokens": 200000, "cache_read_tokens": 0} for i in range(10)],
+            )
+            rc_lg, out_lg = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": leg_cid,
+                "rootConversationId": leg_cid,
+                "transcriptPath": str(tp_leg),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_lg, 0)
+            self.assertEqual(out_lg, {})
+
+            # 7. [P1-4 PoC-5] Untrusted `_odometer.py` in cwd/PYTHONPATH MUST NOT hijack `hooks/kratos_hook.py`
+            hijack_dir = root / "evil_cwd"
+            hijack_dir.mkdir()
+            (hijack_dir / "_odometer.py").write_text('raise RuntimeError("HIJACKED")\n', encoding="utf-8")
+            from hook_fixture import HOOK_SCRIPT
+
+            proc = subprocess.run(
+                [sys.executable, "-B", "-S", "-c",
+                 f"import sys, importlib.util; sys.path.insert(0, {str(hijack_dir)!r}); "
+                 f"spec = importlib.util.spec_from_file_location('kh', {str(HOOK_SCRIPT)!r}); "
+                 "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print('SAFE')"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "SAFE")
+
+            # 8. [Round-2 P0-1] Turn-1 SessionStart (SYSTEM_SDK) before USER_INPUT MUST NOT poison Root as Child,
+            #    and MUST still arm has_cp_epoch for Turn-1 multi-step compaction!
+            tp_sdk_root = root / "sdk_before_user.jsonl"
+            write_jsonl(tp_sdk_root, [{"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "snap"}])
+            self.assertEqual(
+                run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": "sdk-root-cid",
+                    "transcriptPath": str(tp_sdk_root),
+                    "artifactDirectoryPath": str(art),
+                }),
+                (0, {}),
+            )
+            write_jsonl(tp_sdk_root, [
+                {"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "snap"},
+                {"step_index": 1, "type": "USER_INPUT", "content": "/goal run"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 285000, "cache_read_tokens": 0},
+            ])
+            rc_sr, out_sr = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "sdk-root-cid",
+                "transcriptPath": str(tp_sdk_root),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_sr, 0)
+            sr_txt = out_sr["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("Info only", sr_txt)
+            self.assertNotIn("CHILD", sr_txt)
+
+            # 9. [Round-2 P1-1] >4MB CHECKPOINT with head-positioned `"type"` & >4MB PLANNER_RESPONSE across 64KB seam
+            tp_big_cp = root / "big_head_cp.jsonl"
+            write_jsonl(tp_big_cp, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 475000, "cache_read_tokens": 0},
+                {"type": "CHECKPOINT", "step_index": 2, "content": "c" * 4_300_000},
+            ])
+            rc_bc, out_bc = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "big-head-cp",
+                "rootConversationId": "big-head-cp",
+                "transcriptPath": str(tp_big_cp),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_bc, 0)
+            self.assertEqual(len(out_bc.get("injectSteps", [])), 1)
+            self.assertIn("[kratos-recovery]", out_bc["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            tp_seam_pr = root / "big_seam_pr.jsonl"
+            pad = "a" * (65536 - 10)
+            # Place `"type":"PLANNER_RESPONSE"` across a 64KB boundary inside a >4.2MB line
+            tp_seam_pr.write_text(
+                '{"step_index":0,"type":"USER_INPUT","content":"go"}\n'
+                '{"step_index":1,"type":"PLANNER_RESPONSE","input_tokens":30000,"cache_read_tokens":0}\n'
+                + '{"pad":"' + pad + '","type":"PLANNER_RESPONSE","input_tokens":285000,"cache_read_tokens":0,"tail":"'
+                + ("z" * 4_300_000) + '"}\n',
+                encoding="utf-8",
+            )
+            rc_sp, out_sp = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "big-seam-pr",
+                "rootConversationId": "big-seam-pr",
+                "transcriptPath": str(tp_seam_pr),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_sp, 0)
+            self.assertIn("285K", out_sp["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 10. [Round-2 P1-2] Windows NTFS junction MUST NOT allow swarm add truncation, kill deletion, or .work/ escape
+            if sys.platform == "win32":
+                import _winapi
+
+                victim = root / "victim_outside"
+                victim.mkdir()
+                precious = victim / "coder"
+                precious.write_bytes(b"PRECIOUS_USER_FILE")
+                keepme = victim / "keepme.txt"
+                keepme.write_bytes(b"DO_NOT_DELETE")
+                (victim / "morning-digest.md").write_text("evil\n", encoding="utf-8")
+
+                junc_art = root / "junc_art"
+                junc_scratch = junc_art / "scratch"
+                junc_scratch.mkdir(parents=True)
+                junc_cid = "junc-swarm-cid"
+                junc_dig = hashlib.sha256(junc_cid.encode("utf-8")).hexdigest()[:16]
+                _winapi.CreateJunction(str(victim), str(junc_scratch / f".kratos_swarm_{junc_dig}"))
+
+                run_hook({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "conversationId": junc_cid,
+                    "artifactDirectoryPath": str(junc_art),
+                    "toolCall": {"name": "swarm", "args": {"action": "add", "name": "coder", "model": "Gemini Helium (High)", "brief": "x"}},
+                })
+                self.assertEqual(precious.read_bytes(), b"PRECIOUS_USER_FILE")
+                run_hook({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "conversationId": junc_cid,
+                    "artifactDirectoryPath": str(junc_art),
+                    "toolCall": {"name": "swarm", "args": {"action": "kill", "name": "all"}},
+                })
+                self.assertTrue(precious.exists())
+                self.assertTrue(keepme.exists())
+
+                ws_junc = make_kratos_ws(root, name="junc-ws")
+                _winapi.CreateJunction(str(victim), str(ws_junc / ".work"))
+                tp_jw = root / "junc_work.jsonl"
+                write_jsonl(tp_jw, [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "x"},
+                    {"step_index": 1, "type": "CHECKPOINT", "content": "cp"},
+                ])
+                rc_jw, out_jw = run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws_junc),
+                    "conversationId": "junc-work-cid",
+                    "rootConversationId": "junc-work-cid",
+                    "transcriptPath": str(tp_jw),
+                    "artifactDirectoryPath": str(art),
+                })
+                self.assertEqual(rc_jw, 0)
+                self.assertNotIn("morning-digest.md", out_jw["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+                # [Round-3 P1-1] Ancestor artifactDirectoryPath junction MUST NOT write/delete outside
+                art_junc = root / "art_junc"
+                _winapi.CreateJunction(str(victim), str(art_junc))
+                run_hook({
+                    "hookEventName": "PreToolUse",
+                    "cwd": str(ws),
+                    "conversationId": "anc-junc-cid",
+                    "artifactDirectoryPath": str(art_junc),
+                    "toolCall": {"name": "swarm", "args": {"action": "add", "name": "coder", "model": "Gemini Helium (High)", "brief": "x"}},
+                })
+                self.assertFalse((victim / "scratch").exists())
+                # Unguarded load_state on scratch junction MUST NOT poison Root into Child
+                scratch_junc_art = root / "scratch_junc_art"
+                scratch_junc_art.mkdir()
+                _winapi.CreateJunction(str(victim), str(scratch_junc_art / "scratch"))
+                pois_cid = "pois-root-cid"
+                pois_dig = hashlib.sha256(pois_cid.encode("utf-8")).hexdigest()[:16]
+                (victim / f".kratos_odometer_{pois_dig}.json").write_text('{"role":"child"}', encoding="utf-8")
+                tp_pois = root / "pois.jsonl"
+                write_jsonl(tp_pois, [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 290000, "cache_read_tokens": 0},
+                ])
+                rc_po, out_po = run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": pois_cid,
+                    "transcriptPath": str(tp_pois),
+                    "artifactDirectoryPath": str(scratch_junc_art),
+                })
+                self.assertEqual(rc_po, 0)
+                self.assertEqual(out_po, {})  # save_state fails silent on junction; NEVER fires CHILD CRITICAL!
+
+            # 11. [Round-3 P1-2] 13MB normal lines + 5MB oversized line after CHECKPOINT MUST NOT abort mid-line at 16MB
+            tp_13_5 = root / "tail_13mb_plus_5mb.jsonl"
+            with tp_13_5.open("w", encoding="utf-8") as f:
+                f.write('{"step_index":0,"type":"USER_INPUT","content":"go"}\n')
+                f.write('{"step_index":1,"type":"CHECKPOINT","content":"cp-13-5"}\n')
+                f.write('{"step_index":2,"type":"PLANNER_RESPONSE","input_tokens":55000,"cache_read_tokens":0}\n')
+                f.write('{"step_index":3,"type":"GENERIC","content":"' + ("m" * 5_000_000) + '"}\n')
+                chunk_row = '{"step_index":4,"type":"GENERIC","content":"' + ("n" * 64_000) + '"}\n'
+                for _ in range(205):
+                    f.write(chunk_row)
+            rc_13, out_13 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "tail-13-5-cid",
+                "rootConversationId": "tail-13-5-cid",
+                "transcriptPath": str(tp_13_5),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_13, 0)
+            self.assertEqual(len(out_13.get("injectSteps", [])), 1)
+            self.assertIn("[kratos-recovery]", out_13["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+if __name__ == "__main__":
+    unittest.main()
