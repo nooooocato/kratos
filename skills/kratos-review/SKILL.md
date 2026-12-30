@@ -7,7 +7,7 @@ description: >-
 
 # Kratos Review（6 轴实证审查 + 归档提纯与逻辑回滚）
 
-**核心反模式**：凑风格模板、放过并发/泄漏、HITL #4 用术语墙盖过人话拍板、`Review Fixes` 跳过先红后绿，或让知识/工具只增不减。
+**核心反模式**：凑风格模板、放过并发/泄漏、HITL-4 用术语墙盖过人话拍板、`Review Fixes` 跳过先红后绿，或让知识/工具只增不减。
 
 ## 1. 6 轴实证审查（裁运分离）
 - **范围分流**：彻底废弃轨跳过 6 轴审，经 §2 核是否回滚并获确认后按 §3 移档（跳现状回写）；`Superseded` 轨仅冷审主干已交付提交。
@@ -30,13 +30,13 @@ description: >-
 
 ## 2. 自治收尾、汇报与修复闭环
 - **审前零分叉自治收尾**（仅活跃 Track Final Phase；无活跃轨默认严格只读；“仅审不改”或 `Blocked` 跳过）：
-  - 进 HITL #4 前，对冷审/试吃抓出的**本轨零取舍确定性手尾**（实现 Bug、`0`-caller 死桩、漏断言、`[真 Bug]`），走 `Review Fixes` 独立提交收净并冷复验（上限 2 轮，未收敛交拍板；`[真 Bug]` 补 E2E 断言）；
+  - 进 HITL-4 前，对冷审/试吃抓出的**本轨零取舍确定性手尾**（实现 Bug、`0`-caller 死桩、漏断言、`[真 Bug]`），走 `Review Fixes` 独立提交收净并冷复验（上限 2 轮，未收敛交拍板；`[真 Bug]` 补 E2E 断言）；
   - **禁改契约、`product.md` 品味、`spec.md` 边界、分叉、锁测、轨外码或 `[未定义 UB]`/`[体验摩擦]`**。
 - **两层汇报**：同会话降级置顶 `[DEGRADED: same-session review]` / `[DEGRADED: same-session red tests]`；SHA/退出码/详报路径下沉附录。
   - **顶层 · 人话拍板面（10 秒看懂拍板）**：
     1. **大白话结论与变化**：标 `Pass` / `Fail` / `Blocked`：
        - 未豁免缺陷、`[真 Bug]`、未决分叉或 `[CONTRACT_MUTATION]` 必为 `Fail`；
-       - **交互试吃硬门禁**：涉用户可见 GUI/桌面/Web 或多步有状态交互的活跃 Track（含 HITL #4 后涉此类交互修复；单步无状态 CLI/API 由 `L3` 覆盖）未签试吃放弃清单且未跑 `playtester`（含 `SKIPPED`）时，
+       - **交互试吃硬门禁**：涉用户可见 GUI/桌面/Web 或多步有状态交互的活跃 Track（含 HITL-4 后涉此类交互修复；单步无状态 CLI/API 由 `L3` 覆盖）未签试吃放弃清单且未跑 `playtester`（含 `SKIPPED`）时，
          **严禁输出裸 `Pass`**，判 `Blocked（待补黑盒试吃或人类签免）`；已签免标 `Pass（未试吃：已签放弃清单）`；
        - 仅未约定 `[未定义 UB]`/`[体验摩擦]` 不阻断 `Pass`，含待拍板标 `Pass（含 N 项待拍板）`。简述变了什么、删/放弃了什么、收尾修了什么。
     2. **拆开的拍板清单**（物理分开，不藏进链接）：
@@ -47,7 +47,7 @@ description: >-
        - **实话盲区与未证实担忧**：按 `PROTOCOL.md §5` 呈报；已签免或无活跃轨未跑 `playtester` 写入此处附 1 句原因。
     3. **省事回复示范与处置选项**：给 1–2 句回复示例（含待拍板或 `[CONTRACT_MUTATION]` 须显式含表态，禁裸「放行归档」）并列处置选项。
   - **下沉 · 审计附录**：门禁与冷验总览、自治收尾明账（发现→SHA→冷复验）、证据（`HEAD` SHA、命令/退出码、脱敏路径）、缺陷 `file:line`、轨外 `BACKLOG` 候选、归档代谢项与候选毕业 Skill。
-- **硬停顿（HITL #4）**：
+- **硬停顿（HITL-4）**：
   - `Blocked` 置顶阻断并**禁给「放行归档」**，仅给：补门禁/试吃 / 补签 `L3` 或试吃放弃（`L0`/`L1` 不可豁免）/ 逻辑回滚。
   - 其余列选项（活跃 Track：补修再验 / 仅审不改 / 逻辑回滚 / 放行归档；**无活跃轨禁列「放行归档」**；`Fail` 须修、回滚或豁免非契约项；`[CONTRACT_MUTATION]` 逐条亲核）
     并**立刻停等**——须人类审阅本最新报告后另轮放行（预授权无效），此前禁归档或清 `.work/`。
@@ -62,11 +62,11 @@ description: >-
     累计 `> 2` 轮或 `> 10` 文件（`verify_scope.py --review-fix` 报非阻塞 `REFLOW_REQUIRED`）时提示回流 `kratos-work` 或另开后续轨。
   - **分级冷复验**：`fixer` 只跑复现与受影响模块快检；每轮冷 `e2a-verifier` 带 `MODE=delta|final-cumulative` 亲跑
     `verify_scope.py --repo . --base <first_review_HEAD> --locks-from-plan <plan.md> --review-fix`（累计扫域防跨提交逃逸 `[CONTRACT_MUTATION]`）：
-    - **HITL #4 前自治收尾**：r1 单栈非核心允许 `MODE=delta`（受影响栈、免 `L4`），进 HITL #4 前须 1 次 `MODE=final-cumulative` 跑完 `L0`–`L3`；
-    - **HITL #4 后修复**：累计 `<first_review_HEAD>..HEAD` 仍属单栈非核心（零核心/安全/并发/契约/`[red_lock]`/可见 GUI·Web·多步交互变更）且累计 `<=2` 轮，放行 `MODE=delta` + Judge 常规档 + 受影响栈；
-      累计跨栈、触核心/安全/并发/契约/`[red_lock]`、累计 `>2` 轮或涉可见交互变更，须 `MODE=final-cumulative` + Judge 顶档 + 全栈 `L0`–`L3`（涉可见交互补跑 `playtester`）。更新 `plan.md` 刷新报告停 HITL #4；豁免记 `git notes`。
+    - **HITL-4 前自治收尾**：r1 单栈非核心允许 `MODE=delta`（受影响栈、免 `L4`），进 HITL-4 前须 1 次 `MODE=final-cumulative` 跑完 `L0`–`L3`；
+    - **HITL-4 后修复**：累计 `<first_review_HEAD>..HEAD` 仍属单栈非核心（零核心/安全/并发/契约/`[red_lock]`/可见 GUI·Web·多步交互变更）且累计 `<=2` 轮，放行 `MODE=delta` + Judge 常规档 + 受影响栈；
+      累计跨栈、触核心/安全/并发/契约/`[red_lock]`、累计 `>2` 轮或涉可见交互变更，须 `MODE=final-cumulative` + Judge 顶档 + 全栈 `L0`–`L3`（涉可见交互补跑 `playtester`）。更新 `plan.md` 刷新报告停 HITL-4；豁免记 `git notes`。
 
-## 3. 归档提纯与代谢（仅活跃 Track；须 HITL #4 另轮放行，细则见 `PROTOCOL.md §4.5`）
+## 3. 归档提纯与代谢（仅活跃 Track；须 HITL-4 另轮放行，细则见 `PROTOCOL.md §4.5`）
 1. **现状基座**：有实质变化才覆写 `product.md`（品味基线仅人类编辑）与 `tech-stack.md`；涉交互变更或定性 UB 更新 `journeys.md`。
 2. **内外资产（Touch-on-Use）**：派 `librarian.md`（低幻觉档）合入 `knowledge/` 并仅刷触及 `[Stale?]` 卡；专有 SOP 入 `kratos/guides/` 挂 `AGENTS.md`（工具闭环入 `.agents/skills/`）；
    长期脚本由 `.work/tools/` 转正入 `scripts/` 并清理 `.work/<track_id>/`（无其余停泊轨或草案时再清 `.work/`）；跨项目通用资产获同意后参照 `agentic-core`、`skill-taste` 毕业导出 `<name>/SKILL.md`。

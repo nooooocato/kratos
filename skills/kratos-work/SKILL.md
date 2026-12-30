@@ -28,7 +28,7 @@ description: >-
     冷重跑子代理按需用 `git apply --check .work/<track_id>/salvage.patch && git apply .work/<track_id>/salvage.patch` 恢复并在洁净提交后删补丁；
     同 Milestone 最多冷重跑 1 次（连 2 轮无新洁净 SHA 报 `BLOCKED`）。
   - **`/swarm` 准入与波次粒度**：仅当本 Phase 含 `>=3` 个文件正交分片且已获人类过目 `分片/裁判 → 档位` 及红锁分流表
-    （HITL #2 已拍板免复问，**降级高危分片须人类确认**；分档查 `agy-models.md`）时，加载 `swarm-scheduler.md` 走 **Phase 级单波合流**
+    （HITL-2 已拍板免复问，**降级高危分片须人类确认**；分档查 `agy-models.md`）时，加载 `swarm-scheduler.md` 走 **Phase 级单波合流**
     （每波 2–4 片、`>=5` 按 DAG 切子波；禁按 Milestone 碎拆同步波）。一文件一写手、禁并行写手碰治理文件，合入前禁 `kill`。
 - **干净上下文透传**：子代理/`/swarm` 写手不继承本 Skill 或 `rules/`，brief 须展开 `<plugin_dir>` 为绝对路径并列明 spec 锚点、文件白名单、锁测只读、快检与提交归属
   （`/swarm` `share` 写手读仓根 `AGENTS.md` 遵 `swarm-scheduler.md §4`；串行写手读 `AGENTS.md` 与 `kratos/PROTOCOL.md §4`）。
@@ -54,4 +54,4 @@ description: >-
 2. **Final Phase**：
    - 默认直接切入 `kratos-review` 完成全轨冷 6 轴审并停等人类签字（**严禁自动归档**）。
    - 若签了 `L3` 放弃清单或要求前置手测，先过中间 Phase 冷验与 `[checkpoint]` 交人类手测（过夜 `/goal` 无人值守则停泊 `kratos/track/<id>` 与 `.work/morning-digest.md`）；
-    打回 Bug 在 `plan.md` 追加修复项走原子提交并刷新 `[checkpoint]`，**复测确认（或经同意合并至 HITL #4）后再切入 `kratos-review`**。
+    打回 Bug 在 `plan.md` 追加修复项走原子提交并刷新 `[checkpoint]`，**复测确认（或经同意合并至 HITL-4）后再切入 `kratos-review`**。

@@ -29,7 +29,7 @@
      全绿压合单提交，失败回滚 `BOUNCE`/`CONFLICT`（保留健康 SHA）。
      - **2-Bounce 收敛（仅 `GREEN_WAVE`）**：连吃 2 轮 `BOUNCE` 即停乒乓——跨分片胶水则 `kill` `integrator` 后切回 `inherit` 单槽由 1 写手 `merge --squash` 一次拉绿
        （守锁测只读与禁碰治理，提交后 Coordinator 跑 `verify_scope.py --base <PRE_WAVE> --locks-from-plan <plan.md>` 并核 `git diff --raw --no-renames <PRE_WAVE>..HEAD` 无治理及 `120000/160000`）；
-       缺工具或规格冲突唤 `toolsmith` 或触 HITL #3。Coordinator 收 ≤15 行摘要独立提交 `plan.md`。
+       缺工具或规格冲突唤 `toolsmith` 或触 HITL-3。Coordinator 收 ≤15 行摘要独立提交 `plan.md`。
 
 ## 3. 静动并行冷验（CPU-LLM Pipelining）
 - **重 Phase / 终局 6 轴审**：冻结 `<green_sha>` 后同轮并派静态冷审（`LLM-IO`，只读 `inherit`，禁构建写盘）+ 动态验真（`CPU-Build`，洁净树首跑 `verify_scope.py` + `L0`–`L3`，锁测/断言下降叠 `spec.md` 变更必判 `[CONTRACT_MUTATION]`）；

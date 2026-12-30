@@ -29,7 +29,7 @@
 - **2. Judge 档（常规档 `Gemini Neon (High)` / 顶档 `Gemini Neon (XHigh)`，禁派 Fast/Helium）**：
   - 常规档底线：全部 `red-tester`、`e2a-verifier`、`playtester`、`toolsmith`、多模块 `skeleton` 与核心并发/状态机写手。
   - **顶档锁死**：首次 Final 6 轴冷审、多栈改动、`Review Fixes` 累计 `>2` 轮，或凡触核心并发/安全/公开契约/`[red_lock]`/可见交互 diff，锁 **`Gemini Neon (XHigh)`**（高危安全/并发可配 `Gemini Carbon (High)`）。
-  - **单栈非核心放行**：`Review Fixes` 累计仍属单栈非核心且 `<=2` 轮（零共享协议/安全/并发/契约/`[red_lock]`/可见交互变更，含 HITL #4 前增量轮与后置单栈 hotfix），放行 **`Gemini Neon (High)`**。
+  - **单栈非核心放行**：`Review Fixes` 累计仍属单栈非核心且 `<=2` 轮（零共享协议/安全/并发/契约/`[red_lock]`/可见交互变更，含 HITL-4 前增量轮与后置单栈 hotfix），放行 **`Gemini Neon (High)`**。
 - **3. Special 白名单（`Gemini Carbon` 仅限以下，表外不用）**：
   - 外源/文献 `librarian` 与外源 R0 用 **`Gemini Carbon (Medium)`**（纯仓内 `librarian` 可选 `Gemini Neon (Medium)`/`High`）；高危安全/并发冷审与议会 `red-team` 用 **`Gemini Carbon (High)`**。
 

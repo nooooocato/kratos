@@ -13,7 +13,7 @@ description: >-
 1. 按 `PROTOCOL.md §1` 加载 L0 与相关 L1（含 `BACKLOG.md`；涉交互/状态轨加读 `journeys.md`；`product-ambitions.md` 仅参照防焊死）。
 2. 跑外部雷达：`python -B <plugin_dir>/scripts/drift_radar.py --repo .`（`tracks.md` 有 `radar_since_sha` 则附 `--since-sha <sha>`；
    `exit 2 = STAT_OUTLIER` 非报错，留意 `BACKLOG.md` 额度与 `§5` 缺口；无脚本查近 14 天 `git log` 与 `decisions/archive/`）。
-3. **命中 `PROTOCOL.md §3` 绕圈或语义否决回摆即停机（HITL #3）**：亮出 Git 与旧否决事实，请人类四选一：
+3. **命中 `PROTOCOL.md §3` 绕圈或语义否决回摆即停机（HITL-3）**：亮出 Git 与旧否决事实，请人类四选一：
    - (a) 书面签**放弃清单**砍需求；(b) 转 `kratos-spike` 先造裁判；(c) 给新实测推翻旧前提；(d) 确认为已批准回滚/已知重构热点，亮明边界放行。
    - 结案后将风暴末尾（建轨提交前）的 `HEAD` SHA 记入 `kratos/tracks.md` 顶部 `<!-- radar_since_sha: <sha> -->`。
 
@@ -22,7 +22,7 @@ description: >-
 - **Track（按需只读摸底）**：边界清晰且熟悉模块直进 §3；涉及陌生耦合、跨 `>=3` 模块、零命中知识卡或高品味域，
   按 `agy-models.md` 派只读 `recon.md`（Fast 档）落盘 `.work/recon.md`，可同轮派 `librarian.md`（低幻觉档）沉淀知识卡；暴露重大分叉时提示是否先开 `kratos-council`。
 
-## 3. 矛盾拆弹（HITL #2）
+## 3. 矛盾拆弹（HITL-2）
 需求与解法唯一清晰时直接出草案，不凑假陪跑方案；否则只发 1 批高杠杆问题专拆三类风险：
 - **需求互斥与 UB 拆弹**：讲清“保 A 牺牲什么”，签清**必保清单 + 放弃清单（Sacrifice List）**；
   涉交互/状态变更对齐关键旅程、跨入口同步与重启语义；涉桌面/打包壳或代理预览时，一并核齐**打包态与测试代理态的 Origin/媒体/安全策略一致性**及 UI 状态单一归属，事前消 UB。
@@ -38,7 +38,7 @@ description: >-
 - 确认后落盘 `kratos/tracks/<slug>_YYYYMMDD/` 并更新 `tracks.md`：
   - **`spec.md`（Tier-3 唯一动态阈值源）**：目标与基线、必保契约与同期必删旧路径、涉交互轨的受影响旅程与预期态、放弃清单与禁抢跑项、唯一数值预算与外部裁判（`L0`–`L4`）+ Kill-Switch，及少量非排他起始锚点（主改入口、命中知识卡与禁改区）。
   - **`plan.md`（结果里程碑粒度）**：
-    - **单轨聚焦**：按可独立回滚 Phase 组织（优先 1–2 个聚焦 Phase）；横跨 `>=2` 条可独立交付验收的子系统时，默认在 HITL #2 拆为串行短 Track 逐一交付归档并清屏。
+    - **单轨聚焦**：按可独立回滚 Phase 组织（优先 1–2 个聚焦 Phase）；横跨 `>=2` 条可独立交付验收的子系统时，默认在 HITL-2 拆为串行短 Track 逐一交付归档并清屏。
     - 每个 Milestone 写清可观测结果、不变量、风险档位（「独立红锁」或「低风险直出」，与 `red-tester.md` 一致）与验证命令；
       **仅 `0`-caller 死码可先删，活跃旧路径退役须与替代接线绑在同一原子 Milestone**。
     - 涉交互 Phase 按 `PROTOCOL.md §4` 写明驱动、隔离数据与实态回读（缺驱动按 §3 入前置 Milestone 派 `toolsmith.md` 或签放弃）；每 Phase 末留快照与 `[checkpoint]`。
