@@ -359,13 +359,20 @@ class ZeroWordlistVerifyScopeTests(unittest.TestCase):
             repo = Path(td)
             init_repo(repo)
             commit_files(repo, {"README.md": "init\n"}, "init")
+            base_first = run_git(repo, "rev-parse", "HEAD")
+            commit_files(repo, {"README.md": "v2\n"}, "v2")
             untracked = repo / "src" / "new_btn.vue"
             untracked.parent.mkdir(parents=True, exist_ok=True)
             untracked.write_text("<button @click=\"run\">Go</button>\n// todo!(\"wip\")\n", encoding="utf-8")
 
-            conflict = run_scope(repo, "--worktree", "--base", "HEAD")
+            # --worktree --base HEAD is accepted as a no-op alias; non-HEAD --base still exits 1
+            conflict = run_scope(repo, "--worktree", "--base", base_first)
             self.assertEqual(conflict.returncode, 1)
             self.assertIn("Next:", conflict.stderr)
+
+            head_alias = run_scope(repo, "--worktree", "--base", "HEAD", "--guard", "todo!(", "--json")
+            self.assertEqual(head_alias.returncode, 2, head_alias.stdout + head_alias.stderr)
+            self.assertIn("src/new_btn.vue", json.loads(head_alias.stdout)["non_test_files"])
 
             proc = run_scope(
                 repo,
@@ -557,6 +564,163 @@ class ZeroWordlistVerifyScopeTests(unittest.TestCase):
             mv_proc = run_scope(repo, "--base", base3, "--locked-from", "3", "--review-fix", "--json")
             self.assertEqual(mv_proc.returncode, 0, mv_proc.stdout + mv_proc.stderr)
             self.assertEqual(json.loads(mv_proc.stdout)["counts"]["fix_commits"], 1)
+
+    def test_worktree_staged_files_no_double_count_and_catch_staged_only_and_ignore_untracked_work(self) -> None:
+        """v1.8 regression: staged test refactor must NOT double-count `-` into false ASSERTION_DROP,
+        while staged-only reverted tokens and untracked `.work/` hygiene still hold."""
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            commit_files(
+                repo,
+                {
+                    "tests/a.test.ts": "it('a', () => { expect(1).toBe(1); expect(2).toBe(2); });\n",
+                    "src/app.py": "x = 1\n",
+                },
+                "init",
+            )
+            # 1. Cleanly git-add staged test refactor (-2 / +3 assertions): MUST be CLEAN (never -4 / +3!)
+            (repo / "tests" / "a.test.ts").write_text(
+                "it('a', () => { expect(10).toBe(10); expect(20).toBe(20); expect(30).toBe(30); });\n",
+                encoding="utf-8",
+            )
+            run_git(repo, "add", "tests/a.test.ts")
+            # Untracked `.work/` (without `.gitignore`) must be ignored in --worktree mode
+            (repo / ".work").mkdir(parents=True, exist_ok=True)
+            (repo / ".work" / "notes.md").write_text("TODO_FORBIDDEN\n", encoding="utf-8")
+
+            p_clean = run_scope(
+                repo,
+                "--worktree",
+                "--test-glob",
+                "tests/*",
+                "--assert",
+                "expect(",
+                "--guard",
+                "TODO_FORBIDDEN",
+                "--json",
+            )
+            self.assertEqual(p_clean.returncode, 0, p_clean.stdout + p_clean.stderr)
+            d_clean = json.loads(p_clean.stdout)
+            self.assertEqual(d_clean["status"], "CLEAN")
+            self.assertEqual(d_clean["counts"]["assertions_removed"], 2)
+            self.assertEqual(d_clean["counts"]["assertions_added"], 3)
+            self.assertEqual(d_clean["red_flags"], [])
+
+            # 2. Staged-only forbidden token reverted on disk MUST still be caught in --worktree
+            (repo / "src" / "app.py").write_text("x = 1  # BAD_TOKEN\n", encoding="utf-8")
+            run_git(repo, "add", "src/app.py")
+            run_git(repo, "checkout", "--", "src/app.py")
+            p_st = run_scope(repo, "--worktree", "--guard", "BAD_TOKEN", "--json")
+            self.assertEqual(p_st.returncode, 2, p_st.stdout + p_st.stderr)
+            d_st = json.loads(p_st.stdout)
+            self.assertTrue(any(f["type"] == "GUARD_HIT" and f["file"] == "src/app.py" for f in d_st["red_flags"]))
+
+            # 3. Partially staged file (staged BAD_TOKEN + different unstaged edit on disk) still catches BAD_TOKEN
+            (repo / "src" / "app.py").write_text("x = 2  # disk edit\n", encoding="utf-8")
+            p_div = run_scope(repo, "--worktree", "--guard", "BAD_TOKEN", "--json")
+            self.assertEqual(p_div.returncode, 2, p_div.stdout + p_div.stderr)
+            d_div = json.loads(p_div.stdout)
+            self.assertTrue(any(f["type"] == "GUARD_HIT" and f["file"] == "src/app.py" for f in d_div["red_flags"]))
+
+    def test_worktree_redteam_rm_cached_partial_stage_assertion_drop_and_ignore_dedup(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            repo = Path(td)
+            init_repo(repo)
+            commit_files(
+                repo,
+                {
+                    "src/app.py": "x = 1\n",
+                    "src/ui.vue": "<template>ok</template>\n",
+                    "tests/a.test.ts": "expect(1);\nexpect(2);\nexpect(3);\n",
+                    "uv.lock": "v1\n",
+                },
+                "init",
+            )
+            # 1. [P0-1] `git rm --cached` leaving live file on disk MUST NOT blind guard/interactive/max-lines
+            run_git(repo, "rm", "--cached", "src/app.py")
+            (repo / "src" / "app.py").write_text(
+                '<button @click="evil">Go</button>\ntodo!("BYPASS")\n' + ("x = 1\n" * 805),
+                encoding="utf-8",
+            )
+            p_rmc = run_scope(repo, "--worktree", "--interactive", "@click", "--guard", "todo!(", "--json")
+            self.assertEqual(p_rmc.returncode, 2, p_rmc.stdout + p_rmc.stderr)
+            d_rmc = json.loads(p_rmc.stdout)
+            self.assertNotIn("src/app.py", d_rmc["deleted_files"])
+            self.assertTrue(any(f["type"] == "GUARD_HIT" and f["file"] == "src/app.py" for f in d_rmc["red_flags"]))
+            self.assertTrue(any(h["file"] == "src/app.py" for h in d_rmc["interactive_hits"]))
+            self.assertTrue(any(o["file"] == "src/app.py" for o in d_rmc["oversized_files"]))
+            run_git(repo, "reset", "HEAD", "--", "src/app.py")
+            run_git(repo, "checkout", "--", "src/app.py")
+
+            # 2. [P0-2a] Partial stage + 1-line comment shift: catches real -3/+2 drop AND deduplicates guard/interactive
+            (repo / "tests" / "a.test.ts").write_text("expect(10);\nexpect(20);\n", encoding="utf-8")
+            (repo / "src" / "ui.vue").write_text('<button @click="go">Go</button>\ntodo!("x")\n', encoding="utf-8")
+            run_git(repo, "add", "tests/a.test.ts", "src/ui.vue")
+            (repo / "tests" / "a.test.ts").write_text("// top\nexpect(10);\nexpect(20);\n", encoding="utf-8")
+            (repo / "src" / "ui.vue").write_text('<!-- top -->\n<button @click="go">Go</button>\ntodo!("x")\n', encoding="utf-8")
+            p_shift = run_scope(
+                repo, "--worktree", "--test-glob", "tests/*", "--assert", "expect(", "--interactive", "@click", "--guard", "todo!(", "--json"
+            )
+            self.assertEqual(p_shift.returncode, 2, p_shift.stdout + p_shift.stderr)
+            d_shift = json.loads(p_shift.stdout)
+            self.assertTrue(any(f["type"] == "ASSERTION_DROP" for f in d_shift["red_flags"]))
+            self.assertEqual(sum(1 for f in d_shift["red_flags"] if f["type"] == "GUARD_HIT"), 1)
+            self.assertEqual(len(d_shift["interactive_hits"]), 1)
+
+            # 3. [P0-2b] Staged 2 renamed assertions + 0 assertions on disk -> catches disk ASSERTION_DROP
+            (repo / "tests" / "a.test.ts").write_text("expect(10);\nexpect(20);\nexpect(30);\n", encoding="utf-8")
+            run_git(repo, "add", "tests/a.test.ts")
+            (repo / "tests" / "a.test.ts").write_text("// 0 assertions on disk\n", encoding="utf-8")
+            p_wt0 = run_scope(repo, "--worktree", "--test-glob", "tests/*", "--assert", "expect(", "--json")
+            self.assertEqual(p_wt0.returncode, 2, p_wt0.stdout + p_wt0.stderr)
+            self.assertTrue(any(f["type"] == "ASSERTION_DROP" for f in json.loads(p_wt0.stdout)["red_flags"]))
+
+            # 4. [P0-2c] Staged 0 assertions + restored 3 assertions + extra edit on disk -> catches staged ASSERTION_DROP
+            (repo / "tests" / "a.test.ts").write_text("// 0 assertions in index\n", encoding="utf-8")
+            run_git(repo, "add", "tests/a.test.ts")
+            (repo / "tests" / "a.test.ts").write_text("// restored\nexpect(1);\nexpect(2);\nexpect(3);\n", encoding="utf-8")
+            p_idx0 = run_scope(repo, "--worktree", "--test-glob", "tests/*", "--assert", "expect(", "--json")
+            self.assertEqual(p_idx0.returncode, 2, p_idx0.stdout + p_idx0.stderr)
+            d_idx0 = json.loads(p_idx0.stdout)
+            self.assertTrue(any(f["type"] == "ASSERTION_DROP" and "staged index" in f["detail"] for f in d_idx0["red_flags"]))
+
+            # 5. [P2-1] Cleanly staged `--ignore-glob` file counted once, never twice
+            (repo / "uv.lock").write_text("v2\n", encoding="utf-8")
+            run_git(repo, "add", "uv.lock")
+            p_ign = run_scope(repo, "--worktree", "--ignore-glob", "*.lock", "--json")
+            self.assertEqual(json.loads(p_ign.stdout)["counts"]["ignored"], 1)
+
+            # 6. [R2 P0] Staged binary wipe of tracked test + plain-text disk decoy MUST fire BINARY_TEST_FILE
+            run_git(repo, "reset", "--hard", "HEAD")
+            (repo / "tests" / "a.test.ts").write_bytes(b"\x00wiped_assertions")
+            run_git(repo, "add", "tests/a.test.ts")
+            (repo / "tests" / "a.test.ts").write_text("expect(1);\nexpect(2);\nexpect(3);\nexpect(4);\n", encoding="utf-8")
+            p_bw = run_scope(repo, "--worktree", "--test-glob", "tests/*", "--assert", "expect(", "--json")
+            self.assertEqual(p_bw.returncode, 2, p_bw.stdout + p_bw.stderr)
+            self.assertTrue(any(f["type"] == "BINARY_TEST_FILE" for f in json.loads(p_bw.stdout)["red_flags"]))
+
+            # 7. [R2 P0] Binary HEAD -> plain-text staged-only guard bypass MUST fire MASKED_TEXT_FILE
+            run_git(repo, "reset", "--hard", "HEAD")
+            (repo / "src" / "payload.dat").write_bytes(b"\x00\x01bin")
+            run_git(repo, "add", "src/payload.dat")
+            run_git(repo, "commit", "-m", "bin")
+            (repo / "src" / "payload.dat").write_text('todo!("STAGED_BYPASS")\n', encoding="utf-8")
+            run_git(repo, "add", "src/payload.dat")
+            run_git(repo, "checkout", "--", "src/payload.dat")
+            p_bt = run_scope(repo, "--worktree", "--guard", "todo!(", "--json")
+            self.assertEqual(p_bt.returncode, 2, p_bt.stdout + p_bt.stderr)
+            self.assertTrue(any(f["type"] == "MASKED_TEXT_FILE" for f in json.loads(p_bt.stdout)["red_flags"]))
+
+            # 8. [R2 P1] Staged M (+@click + >800L) unlinked on disk MUST still surface interactive & oversized_files
+            run_git(repo, "reset", "--hard", "HEAD")
+            (repo / "src" / "ui.vue").write_text('<button @click="st">Go</button>\n' + ("<p>x</p>\n" * 805), encoding="utf-8")
+            run_git(repo, "add", "src/ui.vue")
+            (repo / "src" / "ui.vue").unlink()
+            p_su = run_scope(repo, "--worktree", "--interactive", "@click", "--json")
+            d_su = json.loads(p_su.stdout)
+            self.assertTrue(any(h["file"] == "src/ui.vue" for h in d_su["interactive_hits"]))
+            self.assertTrue(any(o["file"] == "src/ui.vue" and o["lines"] > 800 for o in d_su["oversized_files"]))
 
 
 if __name__ == "__main__":

@@ -467,9 +467,19 @@ class KratosCtlRedteamHardeningTests(unittest.TestCase):
             self.assertEqual(json.loads(p_r2_ok.stdout)["status"], "PASS")
 
             run_git(repo, "reset", "--hard", pre)
-            p_g2 = run_ctl(repo, "merge-wave", "--wave", "green", "--manifest", str(m_green), "--message", "green", "--json")
+            p_g2 = run_ctl(
+                repo, "merge-wave", "--wave", "green", "--manifest", str(m_green), "--timeout-sec", "120", "--message", "green", "--json"
+            )
             self.assertEqual(p_g2.returncode, 0, p_g2.stdout + p_g2.stderr)
             self.assertEqual(json.loads(p_g2.stdout)["status"], "PASS")
+
+            # Verify --timeout-sec alias on rollback-wave & preflight, and that retired salvage exits 1
+            p_rb_ts = run_ctl(repo, "rollback-wave", "--pre-wave", pre, "--timeout-sec", "90", "--json")
+            self.assertEqual(p_rb_ts.returncode, 0, p_rb_ts.stdout + p_rb_ts.stderr)
+            p_pf_ts = run_ctl(repo, "preflight", "--wave", "green", "--manifest", str(m_green), "--timeout-sec", "90", "--json")
+            self.assertEqual(p_pf_ts.returncode, 0, p_pf_ts.stdout + p_pf_ts.stderr)
+            p_salv = run_ctl(repo, "salvage", "--track", "t1")
+            self.assertEqual(p_salv.returncode, 1)
 
 
 if __name__ == "__main__":

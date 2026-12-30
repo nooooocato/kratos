@@ -37,7 +37,6 @@ import urllib.request
 
 from _kratos.feedback_env import attach_env_line, build_env_fingerprint
 from _kratos.feedback_privacy import scan_privacy, scrub_secret
-from _kratos.feedback_telemetry import fetch_telemetry_summary, validate_telemetry_cid
 
 DEFAULT_REPO = "nooooocato/kratos"
 DEFAULT_API_BASE = "https://api.github.com"
@@ -482,13 +481,6 @@ def build_parser() -> argparse.ArgumentParser:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true", help="Run privacy gate + offline channel probe (read-only).")
     mode.add_argument("--submit", action="store_true", help="Re-run privacy gate and submit confirmed feedback.")
-    mode.add_argument(
-        "--telemetry-summary",
-        dest="telemetry_cid",
-        metavar="UUID",
-        default=None,
-        help="Read-only numeric-only telemetry summary via local agy-telemetry (zero business fields).",
-    )
     parser.add_argument("--title", default=None, help="Short anonymized issue title (required for --check/--submit).")
     parser.add_argument("--body-file", default=None, help="UTF-8 markdown body path, or `-` for stdin (required for --check/--submit).")
     parser.add_argument("--anchor", default=None, help="Optional Kratos anchor prefix (e.g. kratos-work).")
@@ -545,12 +537,6 @@ def _emit(payload: dict[str, object], *, as_json: bool) -> None:
         print(f"URL: {payload['url']}")
         print("HINT: For one-step submit next time, put a single-repo (`Issues: Read and write`) PAT on line 1 of `~/.config/kratos/feedback_token` (Windows: `$HOME\\.config\\kratos\\feedback_token`).")
         return
-    if status == "TELEMETRY_OK":
-        print(f"STATUS: TELEMETRY_OK | {payload['summary_line']}")
-        return
-    if status == "TELEMETRY_UNAVAILABLE":
-        print(f"STATUS: TELEMETRY_UNAVAILABLE | {payload.get('reason', 'local agy-telemetry unavailable')}")
-        return
     print(f"STATUS: ERROR | {payload.get('error', 'unknown error')}")
 
 
@@ -560,21 +546,6 @@ def main(argv: list[str] | None = None) -> int:
     token: str | None = None
     try:
         plugin_root = Path(__file__).resolve().parent.parent
-        if args.telemetry_cid is not None:
-            validate_telemetry_cid(args.telemetry_cid)
-            summary = fetch_telemetry_summary(plugin_root, args.telemetry_cid)
-            if summary is None:
-                _emit(
-                    {
-                        "status": "TELEMETRY_UNAVAILABLE",
-                        "reason": "agy-telemetry not installed, timed out, or conversation not indexed",
-                    },
-                    as_json=args.as_json,
-                )
-                return 0
-            _emit({"status": "TELEMETRY_OK", **summary}, as_json=args.as_json)
-            return 0
-
         if not args.title or not args.body_file:
             raise ValueError("--title and --body-file are required with --check/--submit.")
         repo = resolve_target_repo(args.repo)

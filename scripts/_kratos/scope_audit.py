@@ -48,6 +48,9 @@ def collect_diff_and_untracked(
     dict[str, list[tuple[int, str]]],
     dict[str, list[str]],
     dict[str, int],
+    dict[str, list[tuple[int, str]]],
+    dict[str, list[str]],
+    set[str],
 ]:
     diff_range = [base_sha] if worktree else [f"{base_sha}..{head_sha}"]
 
@@ -55,13 +58,13 @@ def collect_diff_and_untracked(
     if ns_proc.returncode != 0:
         raise RuntimeError(f"git diff --name-status failed: {ns_proc.stderr.strip()}")
     status_by_file: dict[str, str] = {}
-    ignored_count = 0
+    ignored_files: set[str] = set()
     for ln in split_lf_lines(ns_proc.stdout):
         cols = ln.split("\t", 1)
         if len(cols) == 2:
             rel = cols[1].replace("\\", "/")
             if matches_any_glob(rel, ignore_globs):
-                ignored_count += 1
+                ignored_files.add(rel)
             else:
                 status_by_file[rel] = cols[0].strip()
 
@@ -142,10 +145,25 @@ def collect_diff_and_untracked(
             new_line = int(m.group(3))
             rem_new = int(m.group(4)) if m.group(4) is not None else 1
 
+    staged_added_by_file: dict[str, list[tuple[int, str]]] = {}
+    staged_removed_by_file: dict[str, list[str]] = {}
+    staged_binary_files: set[str] = set()
+    c_staged_status: dict[str, str] = {}
+    c_need_diff: set[str] = set()
+
     if worktree:
-        # Also merge staged (`--cached`) changes so index-only edits/deletions reverted on disk cannot hide.
+        # Track staged (`--cached`) diffs SEPARATELY from worktree diffs when staged-only
+        # (reverted on disk) or diverged from disk (incl. `git rm --cached` leaving a live file).
+        # Skip cleanly-staged files already covered identically by `git diff HEAD`.
+        div_proc = run_git(repo, [*DIFF_BASE_ARGS, "--name-only"])
+        diverged_idx_wt = (
+            {ln.replace("\\", "/") for ln in split_lf_lines(div_proc.stdout) if ln}
+            if div_proc.returncode == 0
+            else set()
+        )
         c_ns = run_git(repo, [*DIFF_BASE_ARGS, "--cached", "--name-status", base_sha])
-        c_staged_files: dict[str, str] = {}
+        c_staged_only: dict[str, str] = {}
+        c_staged_diverged: set[str] = set()
         if c_ns.returncode == 0:
             for ln in split_lf_lines(c_ns.stdout):
                 parts = ln.split("\t", 1)
@@ -154,13 +172,16 @@ def collect_diff_and_untracked(
                 st_c = parts[0][:1]
                 rel_c = parts[1].replace("\\", "/")
                 if matches_any_glob(rel_c, ignore_globs):
-                    if rel_c not in status_by_file:
-                        ignored_count += 1
+                    ignored_files.add(rel_c)
                     continue
-                c_staged_files[rel_c] = st_c
+                c_staged_status[rel_c] = st_c
                 if rel_c not in status_by_file:
+                    c_staged_only[rel_c] = st_c
                     status_by_file[rel_c] = st_c
-        if c_staged_files:
+                elif rel_c in diverged_idx_wt or (st_c == "D" and (repo / rel_c).is_file()):
+                    c_staged_diverged.add(rel_c)
+        c_need_diff = set(c_staged_only) | c_staged_diverged
+        if c_need_diff:
             c_num = run_git(repo, [*DIFF_BASE_ARGS, "--cached", "--numstat", base_sha])
             if c_num.returncode == 0:
                 for ln in split_lf_lines(c_num.stdout):
@@ -168,8 +189,12 @@ def collect_diff_and_untracked(
                     if len(parts) != 3:
                         continue
                     a_s, d_s, rel_c = parts[0], parts[1], parts[2].replace("\\", "/")
-                    if rel_c in c_staged_files and rel_c not in numstat:
-                        is_bin = a_s == "-" and d_s == "-"
+                    if rel_c not in c_need_diff:
+                        continue
+                    is_bin = a_s == "-" and d_s == "-"
+                    if is_bin:
+                        staged_binary_files.add(rel_c)
+                    if rel_c in c_staged_only and rel_c not in numstat:
                         numstat[rel_c] = (0 if is_bin else int(a_s), 0 if is_bin else int(d_s), is_bin)
             c_uni = run_git(repo, [*DIFF_BASE_ARGS, "--cached", "-U0", base_sha])
             if c_uni.returncode == 0:
@@ -182,15 +207,12 @@ def collect_diff_and_untracked(
                     if c_rem_old > 0 or c_rem_new > 0:
                         if raw.startswith("+"):
                             if c_cur:
-                                pair = (c_new_ln, raw[1:])
-                                existing = added_by_file.setdefault(c_cur, [])
-                                if pair not in existing:
-                                    existing.append(pair)
+                                staged_added_by_file.setdefault(c_cur, []).append((c_new_ln, raw[1:]))
                             c_new_ln += 1
                             c_rem_new = max(0, c_rem_new - 1)
                         elif raw.startswith("-"):
                             if c_cur:
-                                removed_by_file.setdefault(c_cur, []).append(raw[1:])
+                                staged_removed_by_file.setdefault(c_cur, []).append(raw[1:])
                             c_rem_old = max(0, c_rem_old - 1)
                         elif raw.startswith(" ") or raw == "":
                             c_new_ln += 1
@@ -202,15 +224,20 @@ def collect_diff_and_untracked(
                         c_old = ""
                     elif raw.startswith("--- a/"):
                         cand = raw[6:].replace("\\", "/")
-                        c_old = cand if cand in c_staged_files else cand.rstrip("\t")
+                        c_old = cand if cand in c_need_diff else cand.rstrip("\t")
                     elif raw.startswith("--- /dev/null"):
                         c_old = ""
                     elif raw.startswith("+++ b/"):
                         cand = raw[6:].replace("\\", "/")
-                        rel_c = cand if cand in c_staged_files else cand.rstrip("\t")
-                        c_cur = rel_c if rel_c in c_staged_files else ""
+                        rel_c = cand if cand in c_need_diff else cand.rstrip("\t")
+                        c_cur = rel_c if rel_c in c_need_diff else ""
+                        if c_cur:
+                            staged_added_by_file.setdefault(c_cur, [])
+                            staged_removed_by_file.setdefault(c_cur, [])
                     elif raw.startswith("+++ /dev/null"):
-                        c_cur = c_old if c_old in c_staged_files else ""
+                        c_cur = c_old if c_old in c_need_diff else ""
+                        if c_cur:
+                            staged_removed_by_file.setdefault(c_cur, [])
                     else:
                         mc = HUNK_RE.match(raw)
                         if mc:
@@ -222,29 +249,34 @@ def collect_diff_and_untracked(
         if ls_proc.returncode == 0:
             for ln in split_lf_lines(ls_proc.stdout):
                 rel = ln.replace("\\", "/")
-                if not rel or rel in status_by_file:
+                if not rel:
                     continue
-                if ignore_work_untracked and (rel == ".work" or rel.startswith(".work/")):
+                was_cached_rm = status_by_file.get(rel) == "D"
+                if rel in status_by_file and not was_cached_rm:
+                    continue
+                if not was_cached_rm and ignore_work_untracked and (rel == ".work" or rel.startswith(".work/")):
                     continue
                 if matches_any_glob(rel, ignore_globs):
-                    ignored_count += 1
+                    ignored_files.add(rel)
                     continue
                 fp = repo / rel
                 if not fp.is_file():
                     continue
-                status_by_file[rel] = "?"
+                status_by_file[rel] = "M" if was_cached_rm else "?"
+                prev_del = numstat.get(rel, (0, 0, False))[1] if was_cached_rm else 0
                 try:
                     raw_bytes = fp.read_bytes()
                 except OSError:
-                    numstat[rel] = (0, 0, True)
+                    numstat[rel] = (0, prev_del, True)
                     continue
                 if b"\x00" in raw_bytes[:8192]:
-                    numstat[rel] = (0, 0, True)
+                    numstat[rel] = (0, prev_del, True)
                     continue
                 file_lines = split_lf_lines(raw_bytes.decode("utf-8", errors="replace"))
-                numstat[rel] = (len(file_lines), 0, False)
+                numstat[rel] = (len(file_lines), prev_del, False)
                 added_by_file[rel] = [(idx, txt) for idx, txt in enumerate(file_lines, 1)]
-                removed_by_file[rel] = []
+                if not was_cached_rm:
+                    removed_by_file[rel] = []
 
     line_counts: dict[str, int] = {}
     if worktree:
@@ -259,6 +291,15 @@ def collect_diff_and_untracked(
                         )
                     except OSError:
                         line_counts[rel] = 0
+        idx_to_count = [
+            rel
+            for rel in sorted(c_need_diff)
+            if c_staged_status.get(rel, "") != "D" and rel not in staged_binary_files
+        ]
+        if idx_to_count:
+            for rel, cnt in count_lines_from_commit(repo, "", idx_to_count).items():
+                if cnt > line_counts.get(rel, 0):
+                    line_counts[rel] = cnt
     else:
         to_count = [
             rel
@@ -267,7 +308,30 @@ def collect_diff_and_untracked(
         ]
         line_counts = count_lines_from_commit(repo, head_sha, to_count)
 
-    return status_by_file, ignored_count, numstat, added_by_file, removed_by_file, line_counts
+    return (
+        status_by_file,
+        len(ignored_files),
+        numstat,
+        added_by_file,
+        removed_by_file,
+        line_counts,
+        staged_added_by_file,
+        staged_removed_by_file,
+        staged_binary_files,
+    )
+
+
+def _iter_added_with_staged_dedup(
+    wt_lines: list[tuple[int, str]],
+    staged_lines: list[tuple[int, str]],
+) -> list[tuple[int, str]]:
+    """Yield worktree `+` lines plus staged `+` lines whose text is absent from worktree."""
+    if not staged_lines:
+        return wt_lines
+    if not wt_lines:
+        return staged_lines
+    wt_texts = {txt for _, txt in wt_lines}
+    return [*wt_lines, *((lno, txt) for lno, txt in staged_lines if txt not in wt_texts)]
 
 
 def run_text_probes(
@@ -284,13 +348,28 @@ def run_text_probes(
     interactive_matchers: list[Matcher],
     guard_matchers: list[Matcher],
     assert_matchers: list[Matcher],
+    *,
+    staged_added_by_file: dict[str, list[tuple[int, str]]] | None = None,
+    staged_removed_by_file: dict[str, list[str]] | None = None,
+    staged_binary_files: set[str] | None = None,
 ) -> tuple[list[dict], list[dict], int, int, int]:
     interactive_hits: list[dict] = []
     red_flags: list[dict] = []
+    st_added = staged_added_by_file or {}
+    st_removed = staged_removed_by_file or {}
+    st_binary = staged_binary_files or set()
 
     if interactive_matchers:
-        for rel in non_test_files:
-            for lno, txt in added_by_file.get(rel, []):
+        non_test_set = set(non_test_files)
+        test_set = set(test_files)
+        interactive_rels = [
+            *non_test_files,
+            *(r for r in sorted(st_added) if r not in non_test_set and r not in test_set),
+        ]
+        for rel in interactive_rels:
+            for lno, txt in _iter_added_with_staged_dedup(
+                added_by_file.get(rel, []), st_added.get(rel, [])
+            ):
                 if any(m.matches(txt) for m in interactive_matchers):
                     interactive_hits.append(
                         {"file": rel, "line": lno, "snippet": txt.strip()[:100]}
@@ -298,7 +377,9 @@ def run_text_probes(
 
     if guard_matchers:
         for rel in sorted(status_by_file):
-            for lno, txt in added_by_file.get(rel, []):
+            for lno, txt in _iter_added_with_staged_dedup(
+                added_by_file.get(rel, []), st_added.get(rel, [])
+            ):
                 hit = next((m for m in guard_matchers if m.matches(txt)), None)
                 if hit is not None:
                     red_flags.append(
@@ -317,11 +398,14 @@ def run_text_probes(
     total_assert_removed = 0
     if assert_matchers and test_files:
         for tf in test_files:
-            if numstat.get(tf, (0, 0, False))[2]:
+            wt_is_bin = numstat.get(tf, (0, 0, False))[2]
+            idx_is_bin = tf in st_binary
+            if wt_is_bin or idx_is_bin:
                 st = status_by_file.get(tf, "")
                 head_is_text = st != "D" and is_plain_text_blob(repo, head_sha, tf, worktree=worktree)
+                idx_is_text = worktree and is_plain_text_blob(repo, "", tf)
                 base_is_text = st not in ("A", "?") and is_plain_text_blob(repo, base_sha, tf)
-                if head_is_text or base_is_text:
+                if head_is_text or idx_is_text or base_is_text:
                     flagged_binary_tests.add(tf)
                     red_flags.append(
                         {
@@ -331,32 +415,60 @@ def run_text_probes(
                             "detail": f"`{tf}` matched `--test-glob` but git emitted a binary/no-diff patch (check `.gitattributes`)",
                         }
                     )
-                continue
-            added_lines = [txt for _, txt in added_by_file.get(tf, [])]
-            removed_lines = removed_by_file.get(tf, [])
-            if any(strip_comments_from_line(ln).strip() for ln in added_lines) or any(
-                strip_comments_from_line(ln).strip() for ln in removed_lines
+                if wt_is_bin:
+                    continue
+            wt_add_lines = [txt for _, txt in added_by_file.get(tf, [])]
+            wt_rem_lines = removed_by_file.get(tf, [])
+            has_staged_tree = tf in st_added or tf in st_removed
+            st_add_lines = [txt for _, txt in st_added.get(tf, [])] if has_staged_tree else []
+            st_rem_lines = st_removed.get(tf, []) if has_staged_tree else []
+            if any(
+                strip_comments_from_line(ln).strip()
+                for ln in (*wt_add_lines, *wt_rem_lines, *st_add_lines, *st_rem_lines)
             ):
                 audited_text_test_files += 1
-            add_a = count_assertions(added_lines, assert_matchers)
-            rem_a = count_assertions(removed_lines, assert_matchers)
-            total_assert_added += add_a
-            total_assert_removed += rem_a
-            if rem_a > add_a:
+            wt_add_a = count_assertions(wt_add_lines, assert_matchers)
+            wt_rem_a = count_assertions(wt_rem_lines, assert_matchers)
+            st_add_a = count_assertions(st_add_lines, assert_matchers) if has_staged_tree else 0
+            st_rem_a = count_assertions(st_rem_lines, assert_matchers) if has_staged_tree else 0
+            if wt_add_lines or wt_rem_lines:
+                total_assert_added += wt_add_a
+                total_assert_removed += wt_rem_a
+            elif has_staged_tree:
+                total_assert_added += st_add_a
+                total_assert_removed += st_rem_a
+            if wt_rem_a > wt_add_a:
                 red_flags.append(
                     {
                         "type": "ASSERTION_DROP",
                         "file": tf,
                         "line": None,
-                        "detail": f"`{tf}` net assertion drop (-{rem_a} / +{add_a})",
+                        "detail": f"`{tf}` net assertion drop (-{wt_rem_a} / +{wt_add_a})",
+                    }
+                )
+            if has_staged_tree and st_rem_a > st_add_a:
+                red_flags.append(
+                    {
+                        "type": "ASSERTION_DROP",
+                        "file": tf,
+                        "line": None,
+                        "detail": f"`{tf}` staged index net assertion drop (-{st_rem_a} / +{st_add_a})",
                     }
                 )
 
     if guard_matchers or interactive_matchers:
+        flagged_masked: set[str] = set()
         for rel, st in sorted(status_by_file.items()):
-            if st == "D" or rel in flagged_binary_tests or not numstat.get(rel, (0, 0, False))[2]:
+            if rel in flagged_binary_tests:
                 continue
-            if is_plain_text_blob(repo, head_sha, rel, worktree=worktree):
+            wt_masked = (
+                st != "D"
+                and numstat.get(rel, (0, 0, False))[2]
+                and is_plain_text_blob(repo, head_sha, rel, worktree=worktree)
+            )
+            idx_masked = worktree and rel in st_binary and is_plain_text_blob(repo, "", rel)
+            if (wt_masked or idx_masked) and rel not in flagged_masked:
+                flagged_masked.add(rel)
                 red_flags.append(
                     {
                         "type": "MASKED_TEXT_FILE",

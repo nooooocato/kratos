@@ -99,6 +99,7 @@ _EXEMPT_PROTOCOL_FILES: frozenset[str] = frozenset(
         "readme.md",
         "rules/kratos_adapter.md",
         "references/agy-models.md",
+        "references/overnight-goal.md",
         "references/swarm-scheduler.md",
         "scripts/submit_feedback.py",
         "scripts/drift_radar.py",
@@ -129,6 +130,7 @@ _EXEMPT_HASHED_BASENAMES: frozenset[str] = frozenset(
         "agents.local.md",
         "kratos_adapter.md",
         "agy-models.md",
+        "overnight-goal.md",
         "swarm-scheduler.md",
         "kratos_hook.py",
         "submit_feedback.py",
@@ -139,7 +141,6 @@ _EXEMPT_HASHED_BASENAMES: frozenset[str] = frozenset(
         "protocol_gates.py",
         "feedback_privacy.py",
         "feedback_env.py",
-        "feedback_telemetry.py",
     }
 )
 

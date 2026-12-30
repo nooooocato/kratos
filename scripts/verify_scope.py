@@ -89,10 +89,10 @@ def resolve_refs(repo: Path, base: str, head: str, worktree: bool) -> tuple[Path
     repo_root = Path(top.stdout.strip()) if (top.returncode == 0 and top.stdout.strip()) else repo.resolve()
 
     if worktree:
-        if base:
+        if base and base != "HEAD":
             raise RuntimeError(
-                "cannot combine --worktree with --base. "
-                "Next: omit --base to diff HEAD against working tree, or omit --worktree for commit range."
+                "cannot combine --worktree with non-HEAD --base. "
+                "Next: omit --base (or pass --base HEAD) to diff HEAD against working tree, or omit --worktree for commit range."
             )
         if head != "HEAD":
             raise RuntimeError(
@@ -228,6 +228,9 @@ def analyze(
         added_by_file,
         removed_by_file,
         line_counts,
+        staged_added_by_file,
+        staged_removed_by_file,
+        staged_binary_files,
     ) = collect_diff_and_untracked(
         repo,
         base_sha,
@@ -256,7 +259,7 @@ def analyze(
         elif st != "D":
             non_test_files.append(rel)
 
-        cur_lines = line_counts.get(rel, 0) if (st != "D" and not is_bin) else 0
+        cur_lines = line_counts.get(rel, 0)
         if max_lines > 0 and cur_lines > max_lines:
             oversized_files.append({"file": rel, "lines": cur_lines})
 
@@ -292,6 +295,9 @@ def analyze(
         interactive_matchers,
         guard_matchers,
         assert_matchers,
+        staged_added_by_file=staged_added_by_file,
+        staged_removed_by_file=staged_removed_by_file,
+        staged_binary_files=staged_binary_files,
     )
     hints = build_hints(
         no_hints=no_hints,
