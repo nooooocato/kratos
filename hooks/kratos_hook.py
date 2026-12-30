@@ -4,16 +4,15 @@
 Guards (active ONLY in workspaces containing `kratos/PROTOCOL.md`, strict fail-open):
 1. PreToolUse (`swarm`): enforces explicit `model` + blocked-tier blacklist on
    `swarm(action="add"|"model")` (`fork` exempts missing `model` only to preserve KV cache;
-   `narrator` exempt), injects `swarm_wait(mentions_only=true)`, star-topology reminder,
-   `2-Fix` stop-loss guard, and local `agy-fast` CLI hint (plugin hooks do not dispatch
-   inside swarm workers), and tracks active non-narrator workers for compaction recovery.
+   `narrator` exempt), injects 4 positive 1-line worker guardrails (`mentions_only=true`,
+   star-topology `@coordinator`, `2-Fix` stop-loss, local `agy-fast --cli` hint since plugin
+   hooks do not dispatch inside swarm workers), and tracks active non-narrator workers for
+   Root compaction recovery.
 2. PreToolUse (`invoke_subagent`): enforces explicit `Model` + blocked-tier blacklist
    (`image-generator` exempt; `browser` allows host default `flash`; rejects unset/aliases).
-3. PreInvocation (Root & `invoke_subagent` Child, in `hooks/_odometer.py`): 16MB chunk-filtered
-   `CHECKPOINT` compaction cold-reload (`[kratos-recovery]` with zero-subprocess `.work/`
-   hazard probes & sticky Root role latch) and per-session odometer (Root: gentle UI-only
-   cost advisories at `250K`/`380K`, zero halt triggers; Child: `<110K` reset, `180K` soft /
-   `240K` hard yield + `kratos_ctl salvage` / `>=280K` `+30K`).
+3. PreInvocation (`hooks/_odometer.py`): incremental bounded-tail `CHECKPOINT` compaction
+   cold-reload (`[kratos-recovery]` with Turn-1 `SYSTEM_SDK`-safe role latch & `.work/`
+   hazard probes) and Root-only gentle UI cost banners (`250K`/`380K`, zero halt triggers).
 """
 
 from __future__ import annotations
@@ -52,6 +51,7 @@ def handle_pre_invocation(payload: dict, *, ws_root: str | None = None) -> dict:
     resolved_root = ws_root if ws_root is not None else find_kratos_root(payload)
     return _odometer.handle_pre_invocation(payload, ws_root=resolved_root)
 
+
 _MAX_STDIN_BYTES = 4 * 1024 * 1024
 _MAX_WALK_UP = 32
 _MAX_MODEL_NAME_CHARS = 128
@@ -69,23 +69,13 @@ _MENTIONS_ONLY_TRUE_RE = re.compile(
     r"""["'`]?(?<![A-Za-z0-9_-])mentions_only(?![A-Za-z0-9_-])["'`]?\s*[:=]\s*["'`]?(?<![A-Za-z0-9_-])true(?![A-Za-z0-9_-])["'`]?""",
     re.IGNORECASE,
 )
-_MENTIONS_ONLY_FALSE_RE = re.compile(
-    r"""["'`]?(?<![A-Za-z0-9_-])mentions_only(?![A-Za-z0-9_-])["'`]?\s*[:=]\s*["'`]?(?<![A-Za-z0-9_-])(?:false|0|off)(?![A-Za-z0-9_-])["'`]?""",
-    re.IGNORECASE,
-)
-_NEGATED_MENTIONS_TRUE_RE = re.compile(
-    r"""(?:(?:\b(?:do\s+not|don't|never|avoid|without|no|not|skip|ignore|omit|disable|disabled)\b|(?:不要|不用|不使用|禁用|禁止|跳过|忽略|禁|勿|别))(?:[:：][ \t]*\n|(?!\.\s)[^;,\n。；，!?！？]){0,60}?"""
-    r"""["'`]?(?<![A-Za-z0-9_-])mentions_only(?![A-Za-z0-9_-])["'`]?\s*[:=]\s*["'`]?(?<![A-Za-z0-9_-])true(?![A-Za-z0-9_-])["'`]?"""
-    r"""|["'`]?(?<![A-Za-z0-9_-])mentions_only(?![A-Za-z0-9_-])["'`]?\s*[:=]\s*["'`]?(?<![A-Za-z0-9_-])true(?![A-Za-z0-9_-])["'`]?(?:(?!\.\s)[^;,\n。；，!?！？]){0,30}?(?:\b(?:disabled|ignored|skipped|off|forbidden)\b|(?:禁用|无效|跳过)))""",
+_NO_PEER_MENTION_RE = re.compile(
+    r"(?:\[Kratos Star\]|(?:never|do\s+not|don't|禁止?|不要|勿)\s*"
+    r"(?:@\s*(?:peer|peers|他席|其他席|all)|mention\s+(?:@\s*peer|peers\b|other\s+workers?|@all)))",
     re.IGNORECASE,
 )
 _AGY_FAST_CLI_RE = re.compile(
     r"""(?:\[Kratos Fast-CLI\]|(?<![A-Za-z0-9_-])agy-fast-mcp\s+--cli(?![A-Za-z0-9_-])|mcp-server\.mjs["']?\s+--cli(?![A-Za-z0-9_-]))""",
-    re.IGNORECASE,
-)
-_NEGATED_FAST_CLI_RE = re.compile(
-    r"""(?:(?:\b(?:do\s+not|don't|never|avoid|without|no|not|skip|ignore|disable|disabled)\b|(?:不要|不用|不使用|禁用|禁止|跳过|忽略|禁|勿|别))(?:[:：][ \t]*\n|(?!\.\s)[^;,\n。；，!?！？]){0,140}?(?:(?<![A-Za-z0-9_-])agy-fast|mcp-server\.mjs)"""
-    r"""|(?:(?<![A-Za-z0-9_-])agy-fast-mcp\s+--cli(?![A-Za-z0-9_-])|mcp-server\.mjs["']?\s+--cli(?![A-Za-z0-9_-]))(?:(?!\.\s)[^;,\n。；，!?！？]){0,30}?(?:\b(?:disabled|ignored|skipped|off|forbidden|unavailable)\b|(?:禁用|无效|不可用|跳过)))""",
     re.IGNORECASE,
 )
 _SAFE_CLI_PATH_RE = re.compile(r"^[A-Za-z0-9_./:@ +~\-]+$")
@@ -99,57 +89,6 @@ _KNOWN_FAMILY_RE = re.compile(
 _EXPLICIT_TIER_RE = re.compile(r"(?<![A-Za-z])(?:medium|med|high|xhigh)(?![A-Za-z])", re.IGNORECASE)
 _SHORT_ALIAS_DENIED_RE = re.compile(
     r"^(?:\(?(?:flash(?:[-_ ]?lite)?|pro|lite|fast)\)?)$",
-    re.IGNORECASE,
-)
-_NO_PEER_MENTION_RE = re.compile(
-    r"(?:\[Kratos Star\]|(?:never|do\s+not|don't|禁止?|不要|勿)\s*"
-    r"(?:@\s*(?:peer|peers|他席|其他席|all)|mention\s+(?:@\s*peer|peers\b|other\s+workers?|@all)))",
-    re.IGNORECASE,
-)
-_NEGATED_STAR_RE = re.compile(
-    r"(?:(?:\b(?:do\s+not|don't|ignore|skip|override)\b\s+(?:(?:follow|obey|use)(?:\s*[:：]\s*|\s+)|[:：]\s*)?|"
-    r"(?:不要|忽略)\s*(?:[:：]\s*)?)(?:\[Kratos Star\]|never\s+@\s*peer))",
-    re.IGNORECASE,
-)
-_TASKS_PEER_MENTION_RE = re.compile(
-    r"(?<![A-Za-z0-9._%+-])@(?:all|peer|[a-z][a-z0-9_-]*-\d+)(?![A-Za-z0-9_-])",
-    re.IGNORECASE,
-)
-_STOP_LOSS_RE = re.compile(
-    r"(?:\[Kratos Stop-Loss\]|"
-    r"(?:(?<![A-Za-z0-9_-])2-fix(?![A-Za-z0-9_-])|2\s+failed\s+fix\s+rounds|same\s+error\s+twice|"
-    r"同错连卡\s*2\s*轮|连修\s*2\s*轮)"
-    r"(?:(?!\b(?:not|never|don't|do\s+not|without|skip|ignore)\b|不要|不用|勿|别|无需|忽略|跳过)[^\n]){0,80}?"
-    r"(?:(?-i:(?<![A-Za-z0-9_-])BLOCKED(?![A-Za-z0-9_-]))|stop\s+patching|停报|停堆补丁))",
-    re.IGNORECASE,
-)
-_PRE_TRIGGER_NEG_RE = re.compile(
-    r"(?:\b(?:do\s+not|don't|never|not|skip|ignore|override|disable)\b|不要|不用|不使用|勿|别|无需|忽略|跳过|无视|禁止?|禁用|不得)",
-    re.IGNORECASE,
-)
-_NEGATED_STOP_LOSS_RE = re.compile(
-    r"(?:(?:\b(?:do\s+not|don't|never|not|ignore|skip|override|disable)\b\s+"
-    r"(?:(?:follow|obey|use|apply|stop)\s+)?(?:(?:the|this|that)\s+)?|"
-    r"(?:不要|不用|不使用|勿|别|忽略|跳过|无视|禁用|禁止)\s*(?:(?:遵守|遵循|执行|套用|使用)\s*)?)"
-    r"(?:[:：]\s*)?(?:\[Kratos Stop-Loss\]|(?<![A-Za-z0-9_-])2-fix(?![A-Za-z0-9_-])|stop-loss|stop\s+patching|停报|停堆补丁)"
-    r"|(?:\b(?:do\s+not|don't|never|not|skip|ignore)\b\s+(?:report|post|emit|trigger)\s+)(?-i:(?<![A-Za-z0-9_-])BLOCKED(?![A-Za-z0-9_-])))",
-    re.IGNORECASE,
-)
-_WIP_COMMIT_RE = re.compile(
-    r"""(?<![A-Za-z0-9_-])["'`]?wip\s*:?["'`]?\s*(?:commits?|提交)""",
-    re.IGNORECASE,
-)
-_WIP_PROHIBIT_RE = re.compile(
-    r"(?:\b(?:never|not|no|don't|do\s+not|forbid|forbidden|prohibited|disallowed|avoid|without|instead\s+of|rather\s+than)\b|禁止?|不要|不用|勿|别|而非|而不是)",
-    re.IGNORECASE,
-)
-_WIP_ALLOW_RE = re.compile(
-    r"(?:\b(?:ok|allowed|fine|create|creating|make|making|save|saving|add|adding|use|using|allow|allowing|as\s+a)\b|"
-    r"允许|创建|保留|打|提交)",
-    re.IGNORECASE,
-)
-_CLAUSE_SPLIT_RE = re.compile(
-    r"(?:\n|[;；。,，]|\.\s+|\b(?:but|instead(?!\s+of\b)|except|unless|however)\b|但是?|而是)",
     re.IGNORECASE,
 )
 
@@ -192,37 +131,6 @@ def _build_fast_cli_guard_line(fast_cli: str) -> str:
 def _models_doc_path() -> str:
     plugin_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(plugin_root, "references", "agy-models.md").replace("\\", "/")
-
-
-def _clause_bounds(text: str, start: int, end: int) -> tuple[str, str]:
-    c_start = max(0, start - 96)
-    for sep in _CLAUSE_SPLIT_RE.finditer(text, c_start, start):
-        c_start = sep.end()
-    c_end = min(len(text), end + 40)
-    nxt = _CLAUSE_SPLIT_RE.search(text, end, c_end)
-    if nxt:
-        c_end = nxt.start()
-    return text[c_start:start], text[end:c_end]
-
-
-def _has_wip_commit_smuggling(text: str) -> bool:
-    for m in _WIP_COMMIT_RE.finditer(text):
-        before, after = _clause_bounds(text, m.start(), m.end())
-        if _WIP_PROHIBIT_RE.search(before) or _WIP_PROHIBIT_RE.search(after):
-            continue
-        if _WIP_ALLOW_RE.search(before) or _WIP_ALLOW_RE.search(after):
-            return True
-    return False
-
-
-def _has_compliant_stop_loss(brief: str, combined_text: str) -> bool:
-    if _NEGATED_STOP_LOSS_RE.search(combined_text) or _has_wip_commit_smuggling(combined_text):
-        return False
-    for m in _STOP_LOSS_RE.finditer(brief):
-        before, _ = _clause_bounds(brief, m.start(), m.end())
-        if not _PRE_TRIGGER_NEG_RE.search(before):
-            return True
-    return False
 
 
 def _find_dir_kratos_root(start_path: str) -> str | None:
@@ -354,26 +262,14 @@ def handle_pre_tool_use(payload: dict) -> dict:
         has_tasks = isinstance(tasks, list) and len(tasks) > 0
         if not has_brief and not has_tasks:
             return {}
-        tasks_text = "\n".join(str(t) for t in tasks) if has_tasks else ""
-        combined_text = (brief if has_brief else "") + "\n" + tasks_text
         additions: list[str] = []
-        if not (
-            has_brief
-            and _MENTIONS_ONLY_TRUE_RE.search(brief)
-            and not _MENTIONS_ONLY_FALSE_RE.search(combined_text)
-            and not _NEGATED_MENTIONS_TRUE_RE.search(combined_text)
-        ):
+        if not (has_brief and ("[Kratos Guard]" in brief or _MENTIONS_ONLY_TRUE_RE.search(brief))):
             additions.append(_MENTIONS_GUARD_LINE)
-        if not (
-            has_brief
-            and _NO_PEER_MENTION_RE.search(brief)
-            and not _NEGATED_STAR_RE.search(combined_text)
-            and not (has_tasks and _TASKS_PEER_MENTION_RE.search(tasks_text))
-        ):
+        if not (has_brief and _NO_PEER_MENTION_RE.search(brief)):
             additions.append(_STAR_TOPOLOGY_GUARD_LINE)
-        if not (has_brief and _has_compliant_stop_loss(brief, combined_text)):
+        if not (has_brief and "[Kratos Stop-Loss]" in brief):
             additions.append(_STOP_LOSS_GUARD_LINE)
-        if not (has_brief and _AGY_FAST_CLI_RE.search(brief) and not _NEGATED_FAST_CLI_RE.search(combined_text)):
+        if not (has_brief and _AGY_FAST_CLI_RE.search(brief)):
             fast_cli = _detect_agy_fast_cli()
             if fast_cli:
                 additions.append(_build_fast_cli_guard_line(fast_cli))
