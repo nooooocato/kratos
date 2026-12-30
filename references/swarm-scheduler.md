@@ -11,8 +11,9 @@
 | **`CPU-Build`** | `integrator`/动态 `e2a-verifier`/`toolsmith`/`L0`–`L4` | **硬 1 槽互斥** | 独占 `inherit` 与增量缓存；禁并发重构建（`toolsmith` 落 `scripts/` 先提交再放行） |
 | **`GPU-Env`** | `playtester`/`toolsmith`（端口/渲染）/CDP/真机 E2E | **硬 1 槽互斥** | 独占显存/端口/隔离目录；与 `CPU-Build` 共享产物/端口时串行；退场清后台进程 |
 
-- **洁净交接与退场**：唤 `integrator`/`e2a-verifier` 前保 `inherit` 洁净；运行期禁并发扫 `inherit`。仅合入或确认废弃后才 `kill` `share` 写手；
-  **`integrator` 每波新起、波毕即 `kill`**；待保留的健康 `share` 提交先确认存于共享 `.git` 或持久化为 `refs/kratos/staged/<phase>-<slug>` 再 `kill`。
+- **洁净交接与退场**：唤 `integrator`/`e2a-verifier` 前保 `inherit` 洁净；运行期禁并发扫 `inherit`。
+<!-- Provisional: /swarm插件hook不派发故强制波毕全kill待>=5条真实轨验真，连续5轨零触发即删 -->
+  插件 Hook 不在 `/swarm` worker 内触发，须在合入或持久化为 `refs/kratos/staged/<phase>-<slug>` 后**波毕全员 `kill`**（含 `coder`/`red-tester`/`integrator`，禁跨波滞留膨胀）；合入/持久化前禁 `kill`。
 
 ## 2. 两层测试放飞与按风险混合红绿波
 - **外环（可选，Track 级黑盒放飞）**：公开协议冻结后可提前起草零耦合黑盒测试与 Golden Fixtures；**禁提前合入活跃目录或打 `skip/ignore`**，持久化隔离 ref 后 `kill`，待 `RED_WAVE` 一并锁入。
@@ -36,9 +37,10 @@
 - **三条硬红线**：① 未过冷 `e2a-verifier` 前**禁抢跑**下阶段生产码；② **Join 屏障**：全员退场前禁推 `inherit` `HEAD` 或写码/账本；③ **Fail-Closed**：任一 `Blocked`/`Fail` 即生效，禁降级豁免。
 
 ## 4. Coordinator 止损与派工透传
-- **换窗与止损**：多栈大需求优先按栈拆小轨；**严守「1 重轨 = 1 新鲜 Root 会话」**，归档完或里程表过 `350K`/`420K` 禁同窗开新波/新轨（含 `/goal`）。
+- **换窗与止损**：多栈大需求优先按栈拆小轨；薄主控（Root `<160K`）支持单窗连推大轨或已签字的过夜多轨 `/goal`（每轨停 `[R]` 于独立分支并写 `.work/morning-digest.md`），
+  但 Root 一旦归档完且偏重、或里程表过 `350K`/`420K`，**仍严禁同窗开新波/新轨（含 `/goal`，须停排后继并刷部分 `.work/morning-digest.md`）**。
   单 worker 同错连卡 2 轮即停报 `BLOCKED`；**长命令（`>120s`）必设 `NotificationTimeoutSeconds`**（`/goal` 无人值守 `/swarm` 可挂 `600–900s` + `TimerCondition="any"` 一次性 `schedule`，禁周期 cron）。`integrator` 不替代冷 `e2a-verifier`。
-- **派工透传**（`mentions_only=true`、星型拓扑与本机 `agy-fast --cli` 由 `kratos_hook` 自动兜底）：
+- **派工透传**（`mentions_only=true`、星型拓扑、2-Fix 止损与本机 `agy-fast --cli` 由 `kratos_hook` 自动兜底）：
   - 全体 worker：展开 `<plugin_dir>` 绝对路径；明确交工边界与待命游标（`since` 传消费批最大 `seq`，禁传自身发帖 `seq`）。
   - `share` 写手追加：先读仓根 `AGENTS.md`；独占文件白名单与锁测只读（禁碰注册表与治理）；交卷跑无锁快检，回传不可变 SHA + 清单。
 - **游标防漏读**：`last_seen_seq` 仅随消费递增，**禁被自身 `add`/`post_message` 返回 `seq` 覆写**；回复用户前清在途 `read_board`。

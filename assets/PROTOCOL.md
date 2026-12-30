@@ -63,15 +63,22 @@
     超原 `spec.md` 大改建议另开短轨，属原 `spec.md` 欠账禁正常完结归档（追加正式 Phase 或标 `Superseded` 结转）；
     审后累计 `> 2` 轮或改动 `> 10` 文件时提示回流正轨或另开后续轨。
   - 每次修复冷验须核对累计 `<first_review_HEAD>..HEAD`（防跨提交绕过 `[CONTRACT_MUTATION]`），刷新摘要与 `[checkpoint]` 后**停等签字**。
+<!-- Provisional: 过夜/goal多轨[R]分支停泊、.work/morning-digest.md与未签字仅.work/drafts/待>=5条真实轨验真，连续5轨零触发即删 -->
+- **过夜多轨停泊（`/goal` 无人值守）**：仅睡前已签 `spec.md` 与放弃清单的 Track 可动生产码；未签字想法只在基线分支跑只读 `recon` 并将草案落入 `.work/drafts/<slug>/`
+  （禁写 `kratos/tracks/` 或 `tracks.md`），汇入 `.work/morning-digest.md`。
+  每条已签轨独跑 `kratos/track/<id>` 分支与 `.work/<track_id>/`（开工先核 `.work/morning-digest.md` 与 `git branch --list "kratos/track/*"` 防重跑）；
+  若签了需前置手测的 `L3` 放弃清单，在 Final Phase 冷验 + `[checkpoint]` 后即停泊晨报；其余过冷 6 轴审后须先提交 `tracks.md` `[R]` 与 `plan.md` 再切回基线，
+  追加状态至 `.work/morning-digest.md`（禁自动归档或覆写共享 `product.md`/`tech-stack.md`；Root 触 `350K` 亦停排下轨并落部分晨报）。
+  依赖链仅当前轨洁净 `Pass` 且零未决分叉/`[CONTRACT_MUTATION]`/`[未定义 UB]` 才从该分支续跑下轨。
 - **宿主降级口径**：有独立子代理禁主动降级；确无子代理时终局审优先提示另开冷窗，确无法另开方可同会话代跑，
   并在报告顶部与 `plan.md` 均标 `[DEGRADED: same-session review]`（同会话红测的 `[DEGRADED: same-session red tests]` 同样须在终局报告置顶）。
 
 ### 4.5 归档与代谢（须人类审阅最新终局报告后另轮放行，预授权无效，此前禁归档或清 `.work/`）
 - **移档**：完结/废弃/替代轨移出 `tracks.md`、移入 `archive/<id>/` 并在 `archive/index.md` 补 1 行
-  （归档前补齐 `plan.md` 终局摘要与 `[DEGRADED]` 锚点；彻底废弃跳过现状覆写仅补 `REJECTED-`；部分交付接棒标 `Superseded` 保 `[Live]` 结转欠账、不标 `REJECTED-`）。
+  （停泊在 `kratos/track/<id>` 分支的轨先合回基线并合解 `tracks.md`；归档前补齐 `plan.md` 终局摘要与 `[DEGRADED]` 锚点；彻底废弃跳过现状覆写仅补 `REJECTED-`；部分交付接棒标 `Superseded` 保 `[Live]` 结转欠账、不标 `REJECTED-`）。
 - **现状与资产沉淀**：能力或技术栈有变化时覆写 `product.md` 现状快照（品味基线仅人类编辑）与 `tech-stack.md`（无变化免覆写）；
   涉交互变更或定性 UB 更新 `journeys.md`；沉淀结论/SOP/脚本至 `knowledge/`（支持 `anchors:`，仅 Touch-on-Use 刷新）、`guides/` 与 `scripts/`
-  （跨项目通用资产提示毕业导出 Skill），清空 `.work/`。
+  （跨项目通用资产提示毕业导出 Skill），清理 `.work/<track_id>/`（无其余停泊轨或草案时再清空 `.work/`）。
 - **`ACTIVE.md`（默认 `<= 15`，Code Eats Prose）**：已入 CI 100% 机械拦截且报错自解释的规则归档为 `GRADUATED-<slug>.md`，不抄回 `AGENTS.md`/`tech-stack.md`；
   自然过期直接删；仅实证死胡同存 `REJECTED-<slug>.md`；超上限先压缩或拆 L1 知识卡，确需扩容经人类拍板直调额度。
 - **`BACKLOG.md`（L1 按需，1 行 1 项表格行，顶标 `cap: 30`）**：升轨在建轨提交移出，Tiny Bypass 修完/过期直接删行（不计 `1–2 文件` 上限、禁留墓碑行），

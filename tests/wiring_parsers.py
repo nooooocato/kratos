@@ -13,6 +13,7 @@ NON_TAG_TOKENS: frozenset[str] = frozenset(
         "[ ]",
         "[x]",
         "[~]",
+        "[R]",
         "[:line]",
         "[a, b]",
         "[DEC-YYYYMMDD-XX]",

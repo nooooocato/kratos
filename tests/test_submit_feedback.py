@@ -42,22 +42,28 @@ CLEAN_BODY = """\
 """
 
 
+def _clean_git_env() -> dict[str, str]:
+    return {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+
 def _init_fake_biz_repo(root: Path, *, repo_dir_name: str = "acme-secret-erp") -> Path:
     repo = root / repo_dir_name
     repo.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.name", "ZhangSanSecret"], cwd=repo, check=True)
-    subprocess.run(["git", "config", "user.email", "zsan_corp@acme.invalid"], cwd=repo, check=True)
+    env = _clean_git_env()
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "config", "user.name", "ZhangSanSecret"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "config", "user.email", "zsan_corp@acme.invalid"], cwd=repo, env=env, check=True)
     (repo / "src" / "billing").mkdir(parents=True, exist_ok=True)
     (repo / "src" / "billing" / "invoice_engine.py").write_text("x = 1\n", encoding="utf-8")
-    subprocess.run(["git", "add", "."], cwd=repo, check=True)
-    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "init"], cwd=repo, env=env, check=True)
     # Create extra branch & tag, then stay on main so non-current refs are tested!
-    subprocess.run(["git", "branch", "feat/boeing-nda-v2"], cwd=repo, check=True)
-    subprocess.run(["git", "tag", "v1.0-lockheed-delivery"], cwd=repo, check=True)
+    subprocess.run(["git", "branch", "feat/boeing-nda-v2"], cwd=repo, env=env, check=True)
+    subprocess.run(["git", "tag", "v1.0-lockheed-delivery"], cwd=repo, env=env, check=True)
     subprocess.run(
         ["git", "remote", "add", "origin", "https://gitlab.corp.example/tesla-corp/autopilot-billing/core/acme-secret-erp.git"],
         cwd=repo,
+        env=env,
         check=True,
     )
     (repo / "kratos" / "tracks" / "palantir-invoice_20261228").mkdir(parents=True, exist_ok=True)
@@ -81,7 +87,7 @@ def _run_cli(
     env_overrides: dict[str, str | None] | None = None,
     cwd: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    env = dict(os.environ)
+    env = _clean_git_env()
     for key in (
         "KRATOS_FEEDBACK_TOKEN",
         "KRATOS_FEEDBACK_REPO",

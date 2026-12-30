@@ -12,6 +12,10 @@ Handles mechanical `/swarm` integrator Git wave operations safely across Windows
                      moves branch ref or emits tokens, always rolls back cleanly).
   - `rollback-wave`  Idempotent cross-OS reset to `<PRE_WAVE>`, `SQUASH_MSG` removal,
                      `git clean -fd -e .work/`, and optional `--rerun-cmd` baseline fact check.
+  - `salvage`        Cross-OS worktree salvage on child 240K hard yield: checks `[red_lock]`,
+                     builds binary diff in a temporary index (works with/without `.work/` in
+                     `.gitignore`), preserves prior patch, resets tracked files, removes only
+                     captured untracked files, and verifies `git apply --check`.
 
 Exit codes:
   0 = PASS, PREFLIGHT_PASS, or AWAITING_CONFIRM (clean `red` wave Run 1 awaiting log review)
@@ -60,6 +64,7 @@ from _kratos.proc import (  # noqa: E402, F401
     run_shell_command,
     write_log,
 )
+from _kratos.salvage import salvage_worktree  # noqa: E402, F401
 from _kratos.wave_common import audit_green_wave_scope, prepare_wave_context  # noqa: E402
 from _kratos.wave_preflight import preflight_wave  # noqa: E402, F401
 from _kratos.wave_red import TOKEN_RE, run_red_wave  # noqa: E402, F401
@@ -370,6 +375,17 @@ def render_summary(data: dict) -> str:
     lines = [f"STATUS: {data['status']} ({ctx})" if ctx else f"STATUS: {data['status']}"]
     if data.get("pre_wave"):
         lines.append(f"PRE_WAVE: {data['pre_wave']}")
+    if data.get("base_head"):
+        lines.append(f"BASE_HEAD: {data['base_head']}")
+    if data.get("patch_path"):
+        lines.append(
+            f"PATCH: {data['patch_path']} ({data.get('patch_bytes', 0)} bytes, "
+            f"{data.get('files_count', 0)} file(s), apply_check={'OK' if data.get('apply_check_ok') else 'WARN'})"
+        )
+    if data.get("prev_patch_path"):
+        lines.append(f"PREV_PATCH: {data['prev_patch_path']}")
+    if data.get("index_patch_path"):
+        lines.append(f"INDEX_PATCH: {data['index_patch_path']}")
     if data.get("branch_drifted_to"):
         lines.append(f"BRANCH_DRIFTED_TO: {data['branch_drifted_to']} (preserved; inspect git diff!)")
     if data.get("head_unchanged"):
@@ -496,10 +512,27 @@ def main() -> int:
     pr.add_argument("--timeout", type=int, default=300, help="Timeout in seconds (default: 300)")
     pr.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
 
+    ps = sub.add_parser(
+        "salvage",
+        help="Safely capture uncommitted edits to .work/<track_id>/salvage.patch and reset tree (no wip: commits)",
+    )
+    ps.add_argument("--repo", default=".", help="Path to git repository (default: .)")
+    ps.add_argument("--track", required=True, help="Concrete track ID slug for .work/<track_id>/salvage.patch")
+    ps.add_argument("--locked-from", action="append", default=[], help="Existing red-lock commit SHA (repeatable)")
+    ps.add_argument("--locks-from-plan", action="append", default=[], help="Read-only plan.md path for [red_lock] check")
+    ps.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
+
     args = ap.parse_args()
     try:
         repo_root = resolve_repo_root(Path(args.repo))
-        if args.subcommand == "rollback-wave":
+        if args.subcommand == "salvage":
+            rc, data = salvage_worktree(
+                repo_root,
+                track_id=args.track,
+                locked_from=args.locked_from,
+                locks_from_plan=args.locks_from_plan,
+            )
+        elif args.subcommand == "rollback-wave":
             data = rollback_wave(
                 repo_root,
                 args.pre_wave,

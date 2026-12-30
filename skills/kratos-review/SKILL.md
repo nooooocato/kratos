@@ -51,6 +51,10 @@ description: >-
   - `Blocked` 置顶阻断并**禁给「放行归档」**，仅给：补门禁/试吃 / 补签 `L3` 或试吃放弃（`L0`/`L1` 不可豁免）/ 逻辑回滚。
   - 其余列选项（活跃 Track：补修再验 / 仅审不改 / 逻辑回滚 / 放行归档；**无活跃轨禁列「放行归档」**；`Fail` 须修、回滚或豁免非契约项；`[CONTRACT_MUTATION]` 逐条亲核）
     并**立刻停等**——须人类审阅本最新报告后另轮放行（预授权无效），此前禁归档或清 `.work/`。
+<!-- Provisional: 过夜多轨/goal分支停泊[R]与.work/morning-digest.md单页晨报待>=5条真实轨验真，连续5轨零触发即删 -->
+  - **过夜多轨 `/goal` 停泊**：无人值守批跑完本轨冷审后，须在 `kratos/track/<id>` 洁净提交 `tracks.md` `[R]` 与 `plan.md` 再切回基线，
+    并追加单页摘要至 `.work/morning-digest.md`（禁自动归档或覆写共享现状）；
+    仅洁净 `Pass` 且零未决分叉/`[CONTRACT_MUTATION]`/`[未定义 UB]` 时可从该分支放行依赖链下轨，否则阻断后继并留晨报拍板。
 - **「Review Fixes」TDD、大改分流与分级冷复验**：
   - **先红后绿**：涉行为/契约/权限/状态机/可测交互须先红后绿并留红灯摘要（纯视觉/措辞/注释微调豁免；高危单提 `[red_lock]`；模糊反馈禁弱化 `spec.md`/锁测，仅明确改契约走 `[TEST_DISPUTE]` 触发 `[CONTRACT_MUTATION]`），
     独立提交不 `--amend`。多栈并行 `fixer` 仅限经 `/swarm` `share` + `integrator merge-wave` 调度（禁共写 `inherit`）。
@@ -65,8 +69,9 @@ description: >-
 ## 3. 归档提纯与代谢（仅活跃 Track；须 HITL #4 另轮放行，细则见 `PROTOCOL.md §4.5`）
 1. **现状基座**：有实质变化才覆写 `product.md`（品味基线仅人类编辑）与 `tech-stack.md`；涉交互变更或定性 UB 更新 `journeys.md`。
 2. **内外资产（Touch-on-Use）**：派 `librarian.md`（低幻觉档）合入 `knowledge/` 并仅刷触及 `[Stale?]` 卡；专有 SOP 入 `kratos/guides/` 挂 `AGENTS.md`（工具闭环入 `.agents/skills/`）；
-   长期脚本由 `.work/tools/` 转正入 `scripts/` 并清 `.work/`；跨项目通用资产获同意后参照 `agentic-core`、`skill-taste` 毕业导出 `<name>/SKILL.md`。
-3. **账本代谢与搬移**：守 `ACTIVE.md` 额度与 Code Eats Prose，代谢 `BACKLOG.md`；补齐 `plan.md` 终局摘要（含 `[checkpoint]` 与降级标签），移入 `kratos/archive/<id>/`、更新 `tracks.md` 与 `archive/index.md`，
+   长期脚本由 `.work/tools/` 转正入 `scripts/` 并清理 `.work/<track_id>/`（无其余停泊轨或草案时再清 `.work/`）；跨项目通用资产获同意后参照 `agentic-core`、`skill-taste` 毕业导出 `<name>/SKILL.md`。
+3. **账本代谢与搬移**：守 `ACTIVE.md` 额度与 Code Eats Prose，代谢 `BACKLOG.md`；停泊分支 `kratos/track/<id>` 先合回基线并合解 `tracks.md`，
+   补齐 `plan.md` 终局摘要（含 `[checkpoint]` 与降级标签），移入 `kratos/archive/<id>/`、更新 `tracks.md` 与 `archive/index.md`，
    提交 `chore(kratos): archive '<id>' and distill context`。严守「1 重轨 = 1 新鲜 Root 会话」，禁在重上下文同窗开新轨（含 `/goal`）。
 
 ## 4. 干净逻辑回滚（按需触发）

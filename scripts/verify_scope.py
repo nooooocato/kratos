@@ -216,7 +216,7 @@ def analyze(
     locks_from_plan: list[str] | None = None,
     *,
     ignore_inflight_markers: set[str] | None = None,
-    ignore_work_untracked: bool = False,
+    ignore_work_untracked: bool = True,
     review_fix: bool = False,
     max_fix_commits: int = 2,
     max_fix_files: int = 10,
@@ -228,7 +228,14 @@ def analyze(
         added_by_file,
         removed_by_file,
         line_counts,
-    ) = collect_diff_and_untracked(repo, base_sha, head_sha, worktree, ignore_globs)
+    ) = collect_diff_and_untracked(
+        repo,
+        base_sha,
+        head_sha,
+        worktree,
+        ignore_globs,
+        ignore_work_untracked=ignore_work_untracked,
+    )
 
     ext_counts: Counter[str] = Counter()
     all_files: list[dict] = []

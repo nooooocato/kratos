@@ -18,8 +18,15 @@ description: >-
 ## 2. 里程碑自治内循环
 <!-- Provisional: <3正交分片默认串行委派、>=3进/swarm限每波2-4片；跑满3条真轨若准入/swarm并发仍<1.4x重审施工栈 -->
 - **并行与分档纪律**：
-  - **默认串行委派**：`<3` 个正交分片或存在强耦合时，按下方 Milestone 串行推进
-    （可派独立 `invoke_subagent` 在 `inherit` 跑目标单测与局部快检；**Phase 末全量 `L0`–`L3` 权威门禁留给独立冷 `e2a-verifier` 单跑 1 次**，防热会话与冷审重复全跑）。
+<!-- Provisional: Depth=1薄主控(Root<160K)+子代理240K调kratos_ctl salvage与2轮无新SHA熔断待>=5条真实轨验真，连续5轨零触发即删 -->
+  - **Depth=1 薄主控与串行委派**：Root 保持轻量调度（`<160K`，禁吞大段源码或原始日志）；过夜 `/goal` 多轨开工先核 `.work/morning-digest.md`
+    与 `git branch --list "kratos/track/*"` 跳过已停泊轨并切入 `kratos/track/<id>`。`<3` 正交分片或强耦合时，
+    按 Milestone（或强耦合双 Milestone）派新鲜 `invoke_subagent`（`self`、`inherit`、显式模型）跑目标单测与原子提交，
+    仅收 `<=10` 行回执（`SHA`/文件/快检/下锚点），**禁二级套娃**；**Phase 末全量 `L0`–`L3` 留给独立冷 `e2a-verifier` 单跑 1 次**。
+  - **子代理异常让渡与熔断**：若写代码子代理触 `240K` 强退而未提交，**禁留 `wip:` 提交**；跑
+    `python -B <plugin_dir>/scripts/kratos_ctl.py salvage --repo . --track <track_id> --locks-from-plan <plan.md>`（无锁测可省 `--locks-from-plan`）安全落盘 `.work/<track_id>/salvage.patch` 并清树。
+    冷重跑子代理按需用 `git apply --check .work/<track_id>/salvage.patch && git apply .work/<track_id>/salvage.patch` 恢复并在洁净提交后删补丁；
+    同 Milestone 最多冷重跑 1 次（连 2 轮无新洁净 SHA 报 `BLOCKED`）。
   - **`/swarm` 准入与波次粒度**：仅当本 Phase 含 `>=3` 个文件正交分片且已获人类过目 `分片/裁判 → 档位` 及红锁分流表
     （HITL #2 已拍板免复问，**降级高危分片须人类确认**；分档查 `agy-models.md`）时，加载 `swarm-scheduler.md` 走 **Phase 级单波合流**
     （每波 2–4 片、`>=5` 按 DAG 切子波；禁按 Milestone 碎拆同步波）。一文件一写手、禁并行写手碰治理文件，合入前禁 `kill`。
@@ -46,4 +53,5 @@ description: >-
    - 通过后取**最后已验代码 commit** 的 7 位 SHA，在 `plan.md` 补交接快照、证据锚点与 `[checkpoint: <sha>]` 并单独提交 `plan.md`（**严禁 `--amend` 已验代码 commit**）。默认推进下一 Phase，上下文偏重时提示换窗。
 2. **Final Phase**：
    - 默认直接切入 `kratos-review` 完成全轨冷 6 轴审并停等人类签字（**严禁自动归档**）。
-   - 若签了 `L3` 放弃清单或要求前置手测，先过中间 Phase 冷验与 `[checkpoint]` 交人类手测；打回 Bug 在 `plan.md` 追加修复项走原子提交并刷新 `[checkpoint]`，**复测确认（或经同意合并至 HITL #4）后再切入 `kratos-review`**。
+   - 若签了 `L3` 放弃清单或要求前置手测，先过中间 Phase 冷验与 `[checkpoint]` 交人类手测（过夜 `/goal` 无人值守则停泊 `kratos/track/<id>` 与 `.work/morning-digest.md`）；
+    打回 Bug 在 `plan.md` 追加修复项走原子提交并刷新 `[checkpoint]`，**复测确认（或经同意合并至 HITL #4）后再切入 `kratos-review`**。

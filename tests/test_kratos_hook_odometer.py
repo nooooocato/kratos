@@ -12,7 +12,7 @@ from hook_fixture import make_kratos_ws, run_hook, write_jsonl
 
 
 class KratosHookOdometerTests(unittest.TestCase):
-    def test_odometer_fires_once_per_bucket_resets_on_checkpoint_and_skips_children(self) -> None:
+    def test_root_odometer_fires_once_per_bucket_and_recovers_on_checkpoint(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             ws = make_kratos_ws(root)
@@ -20,11 +20,11 @@ class KratosHookOdometerTests(unittest.TestCase):
             tp = root / "transcript.jsonl"
             cid = "11111111-2222-3333-4444-555555555555"
 
-            def invoke(inv_num: int, *, root_cid: str = cid) -> dict:
+            def invoke(inv_num: int, *, conv_id: str = cid, root_cid: str = cid) -> dict:
                 rc, out = run_hook({
                     "hookEventName": "PreInvocation",
                     "cwd": str(ws),
-                    "conversationId": cid,
+                    "conversationId": conv_id,
                     "rootConversationId": root_cid,
                     "transcriptPath": str(tp),
                     "artifactDirectoryPath": str(art),
@@ -33,24 +33,27 @@ class KratosHookOdometerTests(unittest.TestCase):
                 self.assertEqual(rc, 0)
                 return out
 
-            # 1. Under 250K (even 220K) -> silent
+            # 1. Under 250K (even 220K) -> silent for Root
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
                 {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 50000, "cache_read_tokens": 170000},
             ])
             self.assertEqual(invoke(5), {})
 
-            # 2. Crosses 250K mid-turn (inv=17) -> fires ONCE
+            # 2. Crosses 250K mid-turn (inv=17) -> Root fires ONCE; distinct child cid uses Child profile!
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
                 {"step_index": 17, "type": "PLANNER_RESPONSE", "input_tokens": 12000, "cache_read_tokens": 245000},
             ])
-            self.assertEqual(invoke(17, root_cid="other-root-cid"), {})
+            out_child = invoke(17, conv_id="child-cid-257", root_cid=cid)
+            self.assertIn("injectSteps", out_child)
+            self.assertIn("CHILD HARD YIELD", out_child["injectSteps"][0]["systemMessage"]["systemMessage"])
 
             out_250 = invoke(17)
             self.assertIn("injectSteps", out_250)
             sm = out_250["injectSteps"][0]["systemMessage"]
             self.assertIn("257K", sm["systemMessage"])
+            self.assertNotIn("CHILD", sm["systemMessage"])
             self.assertIn("257K", sm["metadata"]["user_markdown"])
 
             # 3. Subsequent call at 310K & 0-token API error step -> debounced
@@ -71,37 +74,48 @@ class KratosHookOdometerTests(unittest.TestCase):
             self.assertIn("365K", out_350["injectSteps"][0]["systemMessage"]["systemMessage"])
             self.assertEqual(invoke(41), {})
 
-            # 5. CHECKPOINT immediately after 480K -> 0 false alarm AND resets hysteresis state
+            # 5. CHECKPOINT immediately after 480K -> fires [kratos-recovery] ONCE, resets hysteresis, then silent
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
                 {"step_index": 90, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 470000},
                 {"step_index": 91, "type": "CHECKPOINT", "content": "compacted"},
             ])
-            self.assertEqual(invoke(0), {})
+            out_cp = invoke(0)
+            self.assertEqual(len(out_cp.get("injectSteps", [])), 1)
+            rec_sm = out_cp["injectSteps"][0]["systemMessage"]
+            self.assertIn("[kratos-recovery]", rec_sm["systemMessage"])
+            self.assertIn("kratos/tracks.md", rec_sm["systemMessage"])
+            self.assertIn("git status -sb", rec_sm["systemMessage"])
+            self.assertIn(".work/morning-digest.md", rec_sm["systemMessage"])
+            self.assertNotIn("<first_review_HEAD>", rec_sm["systemMessage"])
+            # Idempotent: calling again at same CHECKPOINT offset stays completely silent
+            self.assertEqual(invoke(1), {})
 
-            # 6. Next epoch climbs back to 260K -> re-armed and fires ONCE again
+            # 6. Next epoch climbs back to 260K (same CHECKPOINT offset) -> odometer re-armed, NO duplicate recovery
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                {"step_index": 90, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 470000},
                 {"step_index": 91, "type": "CHECKPOINT", "content": "compacted"},
                 {"step_index": 120, "type": "PLANNER_RESPONSE", "input_tokens": 20000, "cache_read_tokens": 240000},
             ])
             out_rearmed = invoke(8)
-            self.assertIn("injectSteps", out_rearmed)
+            self.assertEqual(len(out_rearmed.get("injectSteps", [])), 1)
+            self.assertIn("[kratos-odometer]", out_rearmed["injectSteps"][0]["systemMessage"]["systemMessage"])
             self.assertIn("260K", out_rearmed["injectSteps"][0]["systemMessage"]["systemMessage"])
 
     def test_redteam_h1_child_detection_with_session_start_and_over_4kb_step0(self) -> None:
-        """H1: child sessions displaced by SessionStart or >4KB step-0 must still be detected."""
+        """H1: child sessions displaced by SessionStart or >4KB step-0 route to Child profile (180K/240K/280K)."""
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             ws = make_kratos_ws(root)
             art = root / "art"
 
-            # Case A: SessionStart hook at step 0 (SYSTEM_SDK, no sender=), sender= on line 2
+            # Case A: SessionStart hook at step 0 (SYSTEM_SDK, no sender=), sender= on line 2 -> 185K fires CHILD SOFT!
             tp_ss = root / "child_ss.jsonl"
             write_jsonl(tp_ss, [
                 {"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "SessionStart snapshot"},
                 {"step_index": 1, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "[Message] sender=parent-cid"},
-                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 280000, "cache_read_tokens": 0},
+                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 185000, "cache_read_tokens": 0},
             ])
             rc_a, out_a = run_hook({
                 "hookEventName": "PreInvocation",
@@ -111,13 +125,13 @@ class KratosHookOdometerTests(unittest.TestCase):
                 "artifactDirectoryPath": str(art),
             })
             self.assertEqual(rc_a, 0)
-            self.assertEqual(out_a, {})
+            self.assertIn("CHILD SOFT", out_a["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-            # Case B: step 0 > 5 KB SYSTEM_MESSAGE (exceeded old 4096-byte readline cap)
+            # Case B: step 0 > 5 KB SYSTEM_MESSAGE -> 285K fires CHILD CRITICAL (not Root 250K!)
             tp_big = root / "child_big.jsonl"
             write_jsonl(tp_big, [
                 {"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "x" * 5500 + " sender=p"},
-                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 280000, "cache_read_tokens": 0},
+                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 285000, "cache_read_tokens": 0},
             ])
             rc_b, out_b = run_hook({
                 "hookEventName": "PreInvocation",
@@ -127,14 +141,28 @@ class KratosHookOdometerTests(unittest.TestCase):
                 "artifactDirectoryPath": str(art),
             })
             self.assertEqual(rc_b, 0)
-            self.assertEqual(out_b, {})
+            self.assertIn("CHILD CRITICAL", out_b["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-            # Case C: Root session (step 0 USER_INPUT, step 1 SessionStart containing "sender=") MUST fire
+            # Case C: Root session (step 0 USER_INPUT, step 1 SessionStart containing "sender=") -> 185K silent, 265K fires Root
             tp_root = root / "root_ss.jsonl"
             write_jsonl(tp_root, [
                 {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "hello"},
                 {"step_index": 1, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "snapshot mention sender=x"},
-                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 265000, "cache_read_tokens": 0},
+                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 185000, "cache_read_tokens": 0},
+            ])
+            rc_c0, out_c0 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "root-ss",
+                "transcriptPath": str(tp_root),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_c0, 0)
+            self.assertEqual(out_c0, {})
+            write_jsonl(tp_root, [
+                {"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "content": "hello"},
+                {"step_index": 1, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "snapshot mention sender=x"},
+                {"step_index": 6, "type": "PLANNER_RESPONSE", "input_tokens": 265000, "cache_read_tokens": 0},
             ])
             rc_c, out_c = run_hook({
                 "hookEventName": "PreInvocation",
@@ -145,6 +173,106 @@ class KratosHookOdometerTests(unittest.TestCase):
             })
             self.assertEqual(rc_c, 0)
             self.assertIn("injectSteps", out_c)
+            self.assertNotIn("CHILD", out_c["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+    def test_child_odometer_tiers_hysteresis_checkpoint_recovery_and_unwritable_fail_silent(self) -> None:
+        """v1.7.2: Child 180K/240K/280K+ repeating, manual /compact cold-reload, and unwritable fail-silent."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = make_kratos_ws(root)
+            art_child = root / "art_child"
+            tp = root / "child.jsonl"
+            root_cid = "root-0000"
+            child_cid = "child-1111"
+
+            def invoke_child(rows: list[dict], art: Path = art_child) -> dict:
+                write_jsonl(tp, rows)
+                rc, out = run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": child_cid,
+                    "rootConversationId": root_cid,
+                    "transcriptPath": str(tp),
+                    "artifactDirectoryPath": str(art),
+                })
+                self.assertEqual(rc, 0)
+                return out
+
+            base = [{"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "start"}]
+            # 1. Under 180K -> silent
+            self.assertEqual(invoke_child(base + [{"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 175000, "cache_read_tokens": 0}]), {})
+            # 2. 180K -> CHILD SOFT once, then debounced
+            o180 = invoke_child(base + [{"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 175000}])
+            self.assertIn("CHILD SOFT", o180["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertEqual(invoke_child(base + [{"step_index": 3, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 210000}]), {})
+            # 3. 240K -> CHILD HARD YIELD with kratos_ctl.py salvage & read-only clean-tree guard, then debounced
+            o240 = invoke_child(base + [{"step_index": 4, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 235000}])
+            s240 = o240["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("CHILD HARD YIELD", s240)
+            self.assertIn("kratos_ctl.py", s240)
+            self.assertIn("salvage --repo .", s240)
+            self.assertIn("read-only or tree is clean", s240)
+            self.assertNotIn("<plugin_dir>", s240)
+            self.assertEqual(invoke_child(base + [{"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 265000}]), {})
+            # 4. 280K & 310K (+30K) -> CHILD CRITICAL repeating (also carries kratos_ctl salvage) + hysteresis re-arm
+            o280 = invoke_child(base + [{"step_index": 6, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 275000}])
+            s280 = o280["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("CHILD CRITICAL", s280)
+            self.assertIn("kratos_ctl.py", s280)
+            self.assertIn("read-only or tree is clean", s280)
+            self.assertEqual(invoke_child(base + [{"step_index": 7, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 295000}]), {})
+            o310 = invoke_child(base + [{"step_index": 8, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 305000}])
+            self.assertIn("315K", o310["injectSteps"][0]["systemMessage"]["systemMessage"])
+            # Drop below 265K (280K - 15K) re-arms 280K
+            self.assertEqual(invoke_child(base + [{"step_index": 9, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 250000}]), {})
+            o280_re = invoke_child(base + [{"step_index": 10, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 275000}])
+            self.assertIn("CHILD CRITICAL", o280_re["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 5. Child CHECKPOINT triggers child-specific [kratos-recovery] ONCE & resets child odometer
+            cp_rows = base + [{"step_index": 11, "type": "CHECKPOINT", "content": "compacted"}]
+            o_cp = invoke_child(cp_rows)
+            self.assertEqual(len(o_cp["injectSteps"]), 1)
+            self.assertIn("[kratos-recovery]", o_cp["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("child session", o_cp["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertEqual(invoke_child(cp_rows), {})
+
+            # 6. Second CHECKPOINT at larger byte offset re-triggers [kratos-recovery] ONCE
+            cp2_rows = cp_rows + [
+                {"step_index": 12, "type": "PLANNER_RESPONSE", "input_tokens": 30000, "cache_read_tokens": 0},
+                {"step_index": 13, "type": "CHECKPOINT", "content": "compacted-2"},
+            ]
+            o_cp2 = invoke_child(cp2_rows)
+            self.assertIn("[kratos-recovery]", o_cp2["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertEqual(invoke_child(cp2_rows), {})
+
+            # 7. Unwritable artifactDirectoryPath on new CHECKPOINT MUST fail silent (zero spam!)
+            blocker = root / "file_blocker"
+            blocker.write_text("x", encoding="utf-8")
+            self.assertEqual(
+                invoke_child(cp2_rows + [{"step_index": 14, "type": "CHECKPOINT", "content": "compacted-3"}], art=blocker),
+                {},
+            )
+
+            # 8. Manual /compact in Root when tokens NEVER reached 250K still triggers [kratos-recovery] ONCE
+            tp_manual = root / "root_manual_compact.jsonl"
+            write_jsonl(tp_manual, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "/compact"},
+                {"step_index": 1, "type": "CHECKPOINT", "content": "manual-compact"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 25000, "cache_read_tokens": 0},
+            ])
+            for expected_len in (1, 0):
+                rc_m, out_m = run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": "manual-root",
+                    "rootConversationId": "manual-root",
+                    "transcriptPath": str(tp_manual),
+                    "artifactDirectoryPath": str(root / "art_manual"),
+                })
+                self.assertEqual(rc_m, 0)
+                self.assertEqual(len(out_m.get("injectSteps", [])), expected_len)
+                if expected_len:
+                    self.assertIn("[kratos-recovery]", out_m["injectSteps"][0]["systemMessage"]["systemMessage"])
 
     def test_odometer_large_gap_unwritable_state_and_no_tmp_leak(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -362,7 +490,7 @@ class KratosHookOdometerTests(unittest.TestCase):
             self.assertIn("injectSteps", out_480)
             self.assertIn("485K", out_480["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-            # 5. CHECKPOINT resets both `fired` and `last_critical_k`
+            # 5. CHECKPOINT emits [kratos-recovery] ONCE and resets both `fired` and `last_critical_k`
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "goal"},
                 {"step_index": 41, "type": "CHECKPOINT", "content": "compacted"},
@@ -376,7 +504,8 @@ class KratosHookOdometerTests(unittest.TestCase):
                 "artifactDirectoryPath": str(art),
             })
             self.assertEqual(rc_cp, 0)
-            self.assertEqual(out_cp, {})
+            self.assertEqual(len(out_cp.get("injectSteps", [])), 1)
+            self.assertIn("[kratos-recovery]", out_cp["injectSteps"][0]["systemMessage"]["systemMessage"])
 
             # 6. Jumping straight to 425K after reset re-arms critical barrier and does not double-fire 350K later
             out_re = invoke_at(425_000, 50)
@@ -396,7 +525,7 @@ class KratosHookOdometerTests(unittest.TestCase):
             out_425_re = invoke_at(425_000, 57)
             self.assertIn("CRITICAL", out_425_re["injectSteps"][0]["systemMessage"]["systemMessage"])
 
-            # 8. Red-team P1: mid-turn CHECKPOINT immediately followed by >=150K PLANNER_RESPONSE resets epoch!
+            # 8. Red-team P1: mid-turn CHECKPOINT immediately followed by >=150K PLANNER_RESPONSE emits BOTH recovery + odometer!
             write_jsonl(tp, [
                 {"step_index": 0, "type": "USER_INPUT", "content": "goal"},
                 {"step_index": 60, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 475000},
@@ -412,8 +541,9 @@ class KratosHookOdometerTests(unittest.TestCase):
                 "artifactDirectoryPath": str(art),
             })
             self.assertEqual(rc_mid, 0)
-            self.assertIn("injectSteps", out_mid)
-            self.assertIn("265K", out_mid["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertEqual(len(out_mid.get("injectSteps", [])), 2)
+            self.assertIn("[kratos-recovery]", out_mid["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("265K", out_mid["injectSteps"][1]["systemMessage"]["systemMessage"])
 
             # 9. Red-team P1: 1e400 overflow float and negative token values fail-safe without crashing or falsely clearing
             tp_bad = root / "bad_nums.jsonl"
@@ -432,6 +562,256 @@ class KratosHookOdometerTests(unittest.TestCase):
             })
             self.assertEqual(rc_bn, 0)
             self.assertEqual(out_bn, {})
+
+    def test_redteam_v172_oversized_user_input_stale_cp_rewrite_cp_temp_isolation_and_role_switch(self) -> None:
+        """P1-4, P2-1, P2-2 regressions from v1.7.2 zero-context Red-Team audit."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = make_kratos_ws(root)
+            art = root / "art_r2"
+
+            # 1. [P1-4] Root with SessionStart + >512KB USER_INPUT (with type at end of JSON) MUST stay Root (NOT Child 240K!)
+            tp_big_u = root / "root_550kb_user.jsonl"
+            write_jsonl(tp_big_u, [
+                {"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "SessionStart"},
+                {"content": "u" * 560_000, "step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 245000, "cache_read_tokens": 0},
+            ])
+            rc_bu, out_bu = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "root-550kb",
+                "transcriptPath": str(tp_big_u),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_bu, 0)
+            self.assertEqual(out_bu, {}, "Root at 245K must NOT trigger Child 180K/240K!")
+
+            # 2. [P2-1] Stale historical CHECKPOINT (>1 post-CP turns ago) on brand-new state MUST NOT fire late recovery
+            tp_stale = root / "stale_cp.jsonl"
+            stale_rows = [
+                {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+                {"step_index": 1, "type": "CHECKPOINT", "content": "old-compact"},
+            ] + [
+                {"step_index": i + 2, "type": "PLANNER_RESPONSE", "input_tokens": 40000 + i * 1000, "cache_read_tokens": 0}
+                for i in range(10)
+            ]
+            write_jsonl(tp_stale, stale_rows)
+            rc_st, out_st = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "stale-cp-cid",
+                "rootConversationId": "stale-cp-cid",
+                "transcriptPath": str(tp_stale),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_st, 0)
+            self.assertEqual(out_st, {}, "Stale CHECKPOINT 10 turns ago on fresh state must NOT fire recovery")
+            # A NEW compaction later DOES fire [kratos-recovery]
+            write_jsonl(tp_stale, stale_rows + [{"step_index": 20, "type": "CHECKPOINT", "content": "fresh-compact"}])
+            rc_st2, out_st2 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "stale-cp-cid",
+                "rootConversationId": "stale-cp-cid",
+                "transcriptPath": str(tp_stale),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_st2, 0)
+            self.assertIn("[kratos-recovery]", out_st2["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 3. [P2-1] 2.6MB burst after CHECKPOINT is still caught inside 4MB tail scan
+            tp_burst = root / "cp_burst_2_6mb.jsonl"
+            write_jsonl(tp_burst, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+                {"step_index": 1, "type": "CHECKPOINT", "content": "cp-burst"},
+                {"step_index": 2, "type": "GENERIC", "content": "x" * (2_600_000)},
+                {"step_index": 3, "type": "PLANNER_RESPONSE", "input_tokens": 260000, "cache_read_tokens": 0},
+            ])
+            rc_br, out_br = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "burst-cid",
+                "rootConversationId": "burst-cid",
+                "transcriptPath": str(tp_burst),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_br, 0)
+            self.assertEqual(len(out_br.get("injectSteps", [])), 2)
+            self.assertIn("[kratos-recovery]", out_br["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 4. [P2-2] Rewritten transcript landing a NEW CHECKPOINT at byte 0 re-triggers recovery & reset
+            tp_rw = root / "rewrite_cp.jsonl"
+            write_jsonl(tp_rw, [
+                {"step_index": 1, "type": "CHECKPOINT", "content": "compact-v1"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 260000, "cache_read_tokens": 0},
+            ])
+            rc_rw1, out_rw1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "rw-cid",
+                "rootConversationId": "rw-cid",
+                "transcriptPath": str(tp_rw),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_rw1, 0)
+            self.assertEqual(len(out_rw1.get("injectSteps", [])), 2)
+            write_jsonl(tp_rw, [
+                {"step_index": 9, "type": "CHECKPOINT", "content": "compact-v2"},
+                {"step_index": 10, "type": "PLANNER_RESPONSE", "input_tokens": 265000, "cache_read_tokens": 0},
+            ])
+            rc_rw2, out_rw2 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "rw-cid",
+                "rootConversationId": "rw-cid",
+                "transcriptPath": str(tp_rw),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_rw2, 0)
+            self.assertEqual(len(out_rw2.get("injectSteps", [])), 2)
+
+            # 5. [P2-2] Empty conversationId isolates distinct transcripts via transcriptPath hash (no %TEMP% collision)
+            tp_a = root / "no_cid_a.jsonl"
+            tp_b = root / "no_cid_b.jsonl"
+            for tp_x in (tp_a, tp_b):
+                write_jsonl(tp_x, [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 260000, "cache_read_tokens": 0},
+                ])
+            rc_a, out_a = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "transcriptPath": str(tp_a),
+                "artifactDirectoryPath": str(art),
+            })
+            rc_b, out_b = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "transcriptPath": str(tp_b),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_a, 0)
+            self.assertEqual(rc_b, 0)
+            self.assertIn("injectSteps", out_a)
+            self.assertIn("injectSteps", out_b)
+
+            # 6. [P2-2] Role switch (Child 435K -> Root 435K) MUST NOT suppress Root 420K critical alert
+            tp_role = root / "role_switch.jsonl"
+            write_jsonl(tp_role, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "go"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 435000, "cache_read_tokens": 0},
+            ])
+            rc_r1, out_r1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "role-cid",
+                "rootConversationId": "other-root",
+                "transcriptPath": str(tp_role),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_r1, 0)
+            self.assertIn("CHILD CRITICAL", out_r1["injectSteps"][0]["systemMessage"]["systemMessage"])
+            rc_r2, out_r2 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "role-cid",
+                "rootConversationId": "role-cid",
+                "transcriptPath": str(tp_role),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_r2, 0)
+            self.assertIn("CRITICAL", out_r2["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertNotIn("CHILD", out_r2["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 7. [R2 P1-3] >512KB USER_INPUT at exact 512KB seam (524,293B) AND middle offset (3KB) MUST classify as Root
+            for tag, user_row in (
+                ("seam", {"content": "u" * 524_203, "step_index": 1, "source": "USER_EXPLICIT", "type": "USER_INPUT"}),
+                ("mid", {"meta": "m" * 3000, "type": "USER_INPUT", "content": "u" * 530_000}),
+            ):
+                tp_s = root / f"root_{tag}.jsonl"
+                write_jsonl(tp_s, [
+                    {"step_index": 0, "source": "SYSTEM_SDK", "type": "SYSTEM_MESSAGE", "content": "SessionStart"},
+                    user_row,
+                    {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 245000, "cache_read_tokens": 0},
+                ])
+                rc_s, out_s = run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": f"root-{tag}",
+                    "transcriptPath": str(tp_s),
+                    "artifactDirectoryPath": str(art),
+                })
+                self.assertEqual(rc_s, 0, tag)
+                self.assertEqual(out_s, {}, f"Root {tag} at 245K must NOT route to Child profile")
+
+            # 8. [R2 P1-4] Tracked session's FIRST auto-compaction with >=2 post-CP turns MUST recover AND re-arm 250K!
+            tp_fcp = root / "first_auto_cp.jsonl"
+            write_jsonl(tp_fcp, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "goal"},
+                {"step_index": 10, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 475000},
+            ])
+            rc_f0, out_f0 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "first-cp-cid",
+                "rootConversationId": "first-cp-cid",
+                "transcriptPath": str(tp_fcp),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_f0, 0)
+            self.assertIn("CRITICAL", out_f0["injectSteps"][0]["systemMessage"]["systemMessage"])
+            write_jsonl(tp_fcp, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "goal"},
+                {"step_index": 10, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 475000},
+                {"step_index": 11, "type": "CHECKPOINT", "content": "first-auto-compact"},
+                {"step_index": 12, "type": "PLANNER_RESPONSE", "input_tokens": 160000, "cache_read_tokens": 0},
+                {"step_index": 13, "type": "PLANNER_RESPONSE", "input_tokens": 165000, "cache_read_tokens": 0},
+            ])
+            rc_f1, out_f1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "first-cp-cid",
+                "rootConversationId": "first-cp-cid",
+                "transcriptPath": str(tp_fcp),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_f1, 0)
+            self.assertIn("[kratos-recovery]", out_f1["injectSteps"][0]["systemMessage"]["systemMessage"])
+            write_jsonl(tp_fcp, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "goal"},
+                {"step_index": 10, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 475000},
+                {"step_index": 11, "type": "CHECKPOINT", "content": "first-auto-compact"},
+                {"step_index": 12, "type": "PLANNER_RESPONSE", "input_tokens": 160000, "cache_read_tokens": 0},
+                {"step_index": 13, "type": "PLANNER_RESPONSE", "input_tokens": 165000, "cache_read_tokens": 0},
+                {"step_index": 14, "type": "PLANNER_RESPONSE", "input_tokens": 260000, "cache_read_tokens": 0},
+            ])
+            rc_f2, out_f2 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "first-cp-cid",
+                "rootConversationId": "first-cp-cid",
+                "transcriptPath": str(tp_fcp),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_f2, 0)
+            self.assertIn("260K", out_f2["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 9. [R3 P1-5] Child with >512KB first SYSTEM_MESSAGE (rootConversationId absent) MUST still classify as Child!
+            tp_big_sys = root / "child_600kb_sys.jsonl"
+            write_jsonl(tp_big_sys, [
+                {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": "A" * 600_000},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 185000, "cache_read_tokens": 0},
+            ])
+            rc_bs, out_bs = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "child-600kb-sys",
+                "transcriptPath": str(tp_big_sys),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc_bs, 0)
+            self.assertIn("CHILD SOFT", out_bs["injectSteps"][0]["systemMessage"]["systemMessage"])
 
 
 if __name__ == "__main__":

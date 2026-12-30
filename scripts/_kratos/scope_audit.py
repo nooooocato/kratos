@@ -39,6 +39,8 @@ def collect_diff_and_untracked(
     head_sha: str,
     worktree: bool,
     ignore_globs: list[str],
+    *,
+    ignore_work_untracked: bool = True,
 ) -> tuple[
     dict[str, str],
     int,
@@ -141,11 +143,88 @@ def collect_diff_and_untracked(
             rem_new = int(m.group(4)) if m.group(4) is not None else 1
 
     if worktree:
+        # Also merge staged (`--cached`) changes so index-only edits/deletions reverted on disk cannot hide.
+        c_ns = run_git(repo, [*DIFF_BASE_ARGS, "--cached", "--name-status", base_sha])
+        c_staged_files: dict[str, str] = {}
+        if c_ns.returncode == 0:
+            for ln in split_lf_lines(c_ns.stdout):
+                parts = ln.split("\t", 1)
+                if len(parts) != 2:
+                    continue
+                st_c = parts[0][:1]
+                rel_c = parts[1].replace("\\", "/")
+                if matches_any_glob(rel_c, ignore_globs):
+                    if rel_c not in status_by_file:
+                        ignored_count += 1
+                    continue
+                c_staged_files[rel_c] = st_c
+                if rel_c not in status_by_file:
+                    status_by_file[rel_c] = st_c
+        if c_staged_files:
+            c_num = run_git(repo, [*DIFF_BASE_ARGS, "--cached", "--numstat", base_sha])
+            if c_num.returncode == 0:
+                for ln in split_lf_lines(c_num.stdout):
+                    parts = ln.split("\t", 2)
+                    if len(parts) != 3:
+                        continue
+                    a_s, d_s, rel_c = parts[0], parts[1], parts[2].replace("\\", "/")
+                    if rel_c in c_staged_files and rel_c not in numstat:
+                        is_bin = a_s == "-" and d_s == "-"
+                        numstat[rel_c] = (0 if is_bin else int(a_s), 0 if is_bin else int(d_s), is_bin)
+            c_uni = run_git(repo, [*DIFF_BASE_ARGS, "--cached", "-U0", base_sha])
+            if c_uni.returncode == 0:
+                c_cur = ""
+                c_old = ""
+                c_new_ln = 0
+                c_rem_old = 0
+                c_rem_new = 0
+                for raw in split_lf_lines(c_uni.stdout):
+                    if c_rem_old > 0 or c_rem_new > 0:
+                        if raw.startswith("+"):
+                            if c_cur:
+                                pair = (c_new_ln, raw[1:])
+                                existing = added_by_file.setdefault(c_cur, [])
+                                if pair not in existing:
+                                    existing.append(pair)
+                            c_new_ln += 1
+                            c_rem_new = max(0, c_rem_new - 1)
+                        elif raw.startswith("-"):
+                            if c_cur:
+                                removed_by_file.setdefault(c_cur, []).append(raw[1:])
+                            c_rem_old = max(0, c_rem_old - 1)
+                        elif raw.startswith(" ") or raw == "":
+                            c_new_ln += 1
+                            c_rem_old = max(0, c_rem_old - 1)
+                            c_rem_new = max(0, c_rem_new - 1)
+                        continue
+                    if raw.startswith("diff --git "):
+                        c_cur = ""
+                        c_old = ""
+                    elif raw.startswith("--- a/"):
+                        cand = raw[6:].replace("\\", "/")
+                        c_old = cand if cand in c_staged_files else cand.rstrip("\t")
+                    elif raw.startswith("--- /dev/null"):
+                        c_old = ""
+                    elif raw.startswith("+++ b/"):
+                        cand = raw[6:].replace("\\", "/")
+                        rel_c = cand if cand in c_staged_files else cand.rstrip("\t")
+                        c_cur = rel_c if rel_c in c_staged_files else ""
+                    elif raw.startswith("+++ /dev/null"):
+                        c_cur = c_old if c_old in c_staged_files else ""
+                    else:
+                        mc = HUNK_RE.match(raw)
+                        if mc:
+                            c_rem_old = int(mc.group(2)) if mc.group(2) is not None else 1
+                            c_new_ln = int(mc.group(3))
+                            c_rem_new = int(mc.group(4)) if mc.group(4) is not None else 1
+
         ls_proc = run_git(repo, ["ls-files", "--others", "--exclude-standard"])
         if ls_proc.returncode == 0:
             for ln in split_lf_lines(ls_proc.stdout):
                 rel = ln.replace("\\", "/")
                 if not rel or rel in status_by_file:
+                    continue
+                if ignore_work_untracked and (rel == ".work" or rel.startswith(".work/")):
                     continue
                 if matches_any_glob(rel, ignore_globs):
                     ignored_count += 1
