@@ -761,5 +761,887 @@ class KratosHookRecoveryTests(unittest.TestCase):
             self.assertEqual(rc_lg, 0)
             self.assertEqual(out_lg, {}, "Legacy checkpoint_offset at same anchor must NOT re-fire recovery")
 
+    def test_manual_compact_with_text_pre_inject_full_log_dedup_and_safety_guards(self) -> None:
+        """Root `/compact <text>` pre-injects before CHECKPOINT, dedups via full log, and guards edge cases."""
+        import subprocess
+        import sys
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = make_kratos_ws(root)
+            art = root / "art_pre"
+
+            # 1. Manual `/compact <text>` at 390K suppresses 380K odometer, emits seamless pre-compact recovery,
+            #    and dedups cleanly when compact CHECKPOINT is truncated but sibling `transcript_full.jsonl` kept it.
+            log_dir = root / "logs_1"
+            log_dir.mkdir()
+            tp = log_dir / "transcript.jsonl"
+            tp_full = log_dir / "transcript_full.jsonl"
+            cid = "pre-compact-trunc-cid"
+            base_rows = [
+                {"step_index": 0, "type": "USER_INPUT", "content": "<USER_REQUEST>\nstart\n</USER_REQUEST>"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 380000},
+                {
+                    "step_index": 2,
+                    "type": "USER_INPUT",
+                    "content": "<USER_REQUEST>\n/compact 所以应该怎么做，接下来。\n</USER_REQUEST>",
+                },
+            ]
+            write_jsonl(tp, base_rows)
+            rc1, out1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid,
+                "rootConversationId": cid,
+                "transcriptPath": str(tp),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 0,
+                "lastUserInput": "/compact 所以应该怎么做，接下来。",
+            })
+            self.assertEqual(rc1, 0)
+            self.assertEqual(len(out1.get("injectSteps", [])), 1)
+            msg1 = out1["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("[kratos-recovery]", msg1)
+            self.assertIn("PRESERVE VERBATIM", msg1)
+            self.assertIn("silent and seamless", msg1)
+            self.assertNotIn("[kratos-odometer]", msg1)
+
+            # Retry on exact same USER_INPUT anchor MUST NOT double-fire
+            rc1b, out1b = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid,
+                "rootConversationId": cid,
+                "transcriptPath": str(tp),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 0,
+                "lastUserInput": "/compact 所以应该怎么做，接下来。",
+            })
+            self.assertEqual((rc1b, out1b), (0, {}))
+
+            # Compact CHECKPOINT truncated the middle (hiding markers), while transcript_full.jsonl preserved all 5!
+            cp_compact = {
+                "step_index": 4,
+                "type": "CHECKPOINT",
+                "content": "# Resuming from a compaction\n<truncated 8000 bytes>\nDone.",
+                "truncated_fields": ["content"],
+            }
+            cp_full = {
+                "step_index": 4,
+                "type": "CHECKPOINT",
+                "content": (
+                    "# Resuming from a compaction\n## Next Steps\nStep 0 ([kratos-recovery]): "
+                    "re-read kratos/PROTOCOL.md, kratos/tracks.md, kratos/decisions/ACTIVE.md; "
+                    "run `git status -sb`.\nDone."
+                ),
+            }
+            post_rows = base_rows + [
+                cp_compact,
+                {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 30000, "cache_read_tokens": 0},
+                {"step_index": 6, "type": "USER_INPUT", "content": "<USER_REQUEST>\n继续\n</USER_REQUEST>"},
+            ]
+            write_jsonl(tp, post_rows)
+            write_jsonl(tp_full, base_rows + [cp_full] + post_rows[-2:])
+            rc2, out2 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid,
+                "rootConversationId": cid,
+                "transcriptPath": str(tp),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 0,
+                "lastUserInput": "继续",
+            })
+            self.assertEqual((rc2, out2), (0, {}), "Preserved full CHECKPOINT must suppress duplicate recovery")
+
+            # Background-task wakeup with stale lastUserInput="/compact ..." MUST NOT re-trigger pre-compact
+            write_jsonl(
+                tp,
+                post_rows + [{"step_index": 7, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "task done"}],
+            )
+            rc_bg, out_bg = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid,
+                "rootConversationId": cid,
+                "transcriptPath": str(tp),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 0,
+                "lastUserInput": "/compact 所以应该怎么做，接下来。",
+            })
+            self.assertEqual((rc_bg, out_bg), (0, {}))
+
+            # 2. Summarizer drops [kratos-recovery] -> automatic fallback fires post-CHECKPOINT recovery
+            log_dir2 = root / "logs_drop"
+            log_dir2.mkdir()
+            tp_drop = log_dir2 / "transcript.jsonl"
+            cid_drop = "pre-compact-drop-cid"
+            drop_base = [
+                {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 50000, "cache_read_tokens": 0},
+                {"step_index": 2, "type": "USER_INPUT", "content": "/compact\n继续做"},
+            ]
+            write_jsonl(tp_drop, drop_base)
+            rc_d1, out_d1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid_drop,
+                "rootConversationId": cid_drop,
+                "transcriptPath": str(tp_drop),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 0,
+                "lastUserInput": "/compact\n继续做",
+            })
+            self.assertEqual(rc_d1, 0)
+            self.assertIn("PRESERVE VERBATIM", out_d1["injectSteps"][0]["systemMessage"]["systemMessage"])
+            write_jsonl(
+                tp_drop,
+                drop_base
+                + [
+                    {"step_index": 4, "type": "CHECKPOINT", "content": "# Resuming\nUser wants to continue."},
+                    {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 25000, "cache_read_tokens": 0},
+                ],
+            )
+            rc_d2, out_d2 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid_drop,
+                "rootConversationId": cid_drop,
+                "transcriptPath": str(tp_drop),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 1,
+                "lastUserInput": "/compact\n继续做",
+            })
+            self.assertEqual(rc_d2, 0)
+            self.assertIn("Compaction CHECKPOINT detected", out_d2["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 3. Active /swarm + morning-digest requires read_board + morning-digest.md in CHECKPOINT to suppress fallback
+            ws_sw = make_kratos_ws(root, name="ws-sw")
+            (ws_sw / ".work").mkdir()
+            (ws_sw / ".work" / "morning-digest.md").write_text("mode: goal\n", encoding="utf-8")
+            sw_cid = "pre-compact-swarm-cid"
+            run_hook({
+                "hookEventName": "PreToolUse",
+                "cwd": str(ws_sw),
+                "conversationId": sw_cid,
+                "artifactDirectoryPath": str(art),
+                "toolCall": {
+                    "name": "swarm",
+                    "args": {"action": "add", "name": "coder", "model": "Gemini Helium (High)", "brief": "work"},
+                },
+            })
+            tp_sw = root / "sw_pre.jsonl"
+            sw_base = [
+                {"step_index": 0, "type": "USER_INPUT", "content": "start"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 90000, "cache_read_tokens": 0},
+                {"step_index": 2, "type": "USER_INPUT", "content": "/compact 继续推进swarm"},
+            ]
+            write_jsonl(tp_sw, sw_base)
+            rc_s1, out_s1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws_sw),
+                "conversationId": sw_cid,
+                "rootConversationId": sw_cid,
+                "transcriptPath": str(tp_sw),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 0,
+                "lastUserInput": "/compact 继续推进swarm",
+            })
+            self.assertEqual(rc_s1, 0)
+            s1_msg = out_s1["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("workers=coder", s1_msg)
+            self.assertIn("read_board", s1_msg)
+            self.assertIn("morning-digest.md", s1_msg)
+            # Summarizer kept base recovery but dropped read_board -> MUST trigger fallback!
+            write_jsonl(
+                tp_sw,
+                sw_base
+                + [
+                    {
+                        "step_index": 4,
+                        "type": "CHECKPOINT",
+                        "content": (
+                            "[kratos-recovery] re-read kratos/PROTOCOL.md, kratos/tracks.md, "
+                            "kratos/decisions/ACTIVE.md, git status, morning-digest.md"
+                        ),
+                    },
+                    {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 30000, "cache_read_tokens": 0},
+                ],
+            )
+            rc_s2, out_s2 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws_sw),
+                "conversationId": sw_cid,
+                "rootConversationId": sw_cid,
+                "transcriptPath": str(tp_sw),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 1,
+                "lastUserInput": "/compact 继续推进swarm",
+            })
+            self.assertEqual(rc_s2, 0)
+            self.assertIn("read_board", out_s2["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 4. Bare `/compact` (and whitespace-only trailing) MUST NOT pre-inject
+            tp_bare = root / "bare_compact.jsonl"
+            for idx, bare_text in enumerate(("/compact", "/compact   \n  ")):
+                write_jsonl(tp_bare, [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 50000, "cache_read_tokens": 0},
+                    {"step_index": 2, "type": "USER_INPUT", "content": f"<USER_REQUEST>\n{bare_text}\n</USER_REQUEST>"},
+                ])
+                rc_b, out_b = run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": f"bare-{idx}",
+                    "rootConversationId": f"bare-{idx}",
+                    "transcriptPath": str(tp_bare),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 0,
+                    "lastUserInput": bare_text,
+                })
+                self.assertEqual((rc_b, out_b), (0, {}), repr(bare_text))
+
+            # 5. Cancelled `/compact <text>` (no CHECKPOINT, next turn progresses) expires pre_compact_anchor
+            tp_cancel = root / "cancel_compact.jsonl"
+            cancel_cid = "cancel-compact-cid"
+            cancel_base = [
+                {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 50000, "cache_read_tokens": 0},
+                {"step_index": 2, "type": "USER_INPUT", "content": "/compact aborted"},
+            ]
+            write_jsonl(tp_cancel, cancel_base)
+            rc_c1, out_c1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cancel_cid,
+                "rootConversationId": cancel_cid,
+                "transcriptPath": str(tp_cancel),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 0,
+                "lastUserInput": "/compact aborted",
+            })
+            self.assertEqual(rc_c1, 0)
+            self.assertIn("PRESERVE VERBATIM", out_c1["injectSteps"][0]["systemMessage"]["systemMessage"])
+            # No CHECKPOINT happened; model answered normally and user moved on -> pre_compact_anchor expires!
+            cancel_next = cancel_base + [
+                {"step_index": 3, "type": "PLANNER_RESPONSE", "input_tokens": 55000, "cache_read_tokens": 0},
+                {"step_index": 4, "type": "USER_INPUT", "content": "next question"},
+            ]
+            write_jsonl(tp_cancel, cancel_next)
+            self.assertEqual(
+                run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": cancel_cid,
+                    "rootConversationId": cancel_cid,
+                    "transcriptPath": str(tp_cancel),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 0,
+                    "lastUserInput": "next question",
+                }),
+                (0, {}),
+            )
+            # Later auto-compaction whose summary happens to mention Kratos keywords MUST still fire recovery!
+            write_jsonl(
+                tp_cancel,
+                cancel_next
+                + [
+                    {
+                        "step_index": 5,
+                        "type": "CHECKPOINT",
+                        "content": "[kratos-recovery] kratos/PROTOCOL.md tracks.md ACTIVE.md git status",
+                    },
+                    {"step_index": 6, "type": "PLANNER_RESPONSE", "input_tokens": 30000, "cache_read_tokens": 0},
+                ],
+            )
+            rc_c3, out_c3 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cancel_cid,
+                "rootConversationId": cancel_cid,
+                "transcriptPath": str(tp_cancel),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 1,
+                "lastUserInput": "next question",
+            })
+            self.assertEqual(rc_c3, 0)
+            self.assertIn("Compaction CHECKPOINT detected", out_c3["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 6. Child session NEVER triggers pre-compact even with `/compact foo` in payload
+            tp_ch = root / "child_no_pre.jsonl"
+            write_jsonl(tp_ch, [
+                {"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "brief"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 50000, "cache_read_tokens": 0},
+                {"step_index": 2, "type": "USER_INPUT", "content": "/compact hijack"},
+            ])
+            rc_ch, out_ch = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "child-no-pre",
+                "rootConversationId": "root-parent",
+                "transcriptPath": str(tp_ch),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 0,
+                "lastUserInput": "/compact hijack",
+            })
+            self.assertEqual((rc_ch, out_ch), (0, {}))
+
+            # 7. Untrusted `_recovery.py` in CWD/PYTHONPATH MUST NOT hijack `hooks/kratos_hook.py`
+            hijack_dir = root / "evil_rec_cwd"
+            hijack_dir.mkdir()
+            (hijack_dir / "_recovery.py").write_text('raise RuntimeError("HIJACKED_REC")\n', encoding="utf-8")
+            from hook_fixture import HOOK_SCRIPT
+
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-B",
+                    "-S",
+                    "-c",
+                    f"import sys, importlib.util; sys.path.insert(0, {str(hijack_dir)!r}); "
+                    f"spec = importlib.util.spec_from_file_location('kh', {str(HOOK_SCRIPT)!r}); "
+                    "m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); print('SAFE_REC')",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertEqual(proc.stdout.strip(), "SAFE_REC")
+
+    def test_redteam_compact_piggyback_bypasses_and_state_hardening(self) -> None:
+        """Regressions for Red-Team P1-1..3, P2-4..6 and White-Box truncated <USER_REQUEST>."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = make_kratos_ws(root)
+            art = root / "art_rt_pre"
+
+            # 1. [P1-1] Keywords only inside `# User Requests` or `# Completed Work` MUST NOT spoof preservation
+            for tag, spoof_cp in (
+                (
+                    "completed",
+                    "# Resuming from a compaction\n## Completed Work\nEarlier ran [kratos-recovery] "
+                    "reading kratos/PROTOCOL.md, kratos/tracks.md, kratos/decisions/ACTIVE.md and `git status`.\n"
+                    "## Next Steps\nContinue coding.\n",
+                ),
+                (
+                    "user_req",
+                    "# Resuming from a compaction\n# User Requests\n1. /compact check [kratos-recovery] "
+                    "kratos/PROTOCOL.md kratos/tracks.md kratos/decisions/ACTIVE.md git status\n"
+                    "## Next Steps\nContinue coding.\n",
+                ),
+            ):
+                tp = root / f"spoof_{tag}.jsonl"
+                cid = f"spoof-{tag}-cid"
+                base = [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 50000, "cache_read_tokens": 0},
+                    {"step_index": 2, "type": "USER_INPUT", "content": "/compact continue"},
+                ]
+                write_jsonl(tp, base)
+                rc1, out1 = run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": cid,
+                    "rootConversationId": cid,
+                    "transcriptPath": str(tp),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 0,
+                    "lastUserInput": "/compact continue",
+                })
+                self.assertEqual(rc1, 0, tag)
+                self.assertIn("PRESERVE VERBATIM", out1["injectSteps"][0]["systemMessage"]["systemMessage"])
+                write_jsonl(
+                    tp,
+                    base
+                    + [
+                        {"step_index": 4, "type": "CHECKPOINT", "content": spoof_cp},
+                        {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 25000, "cache_read_tokens": 0},
+                    ],
+                )
+                rc2, out2 = run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": cid,
+                    "rootConversationId": cid,
+                    "transcriptPath": str(tp),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 1,
+                    "lastUserInput": "/compact continue",
+                })
+                self.assertEqual(rc2, 0, tag)
+                self.assertIn(
+                    "Compaction CHECKPOINT detected",
+                    out2["injectSteps"][0]["systemMessage"]["systemMessage"],
+                    f"{tag} must NOT suppress fallback recovery",
+                )
+
+            # 2. [P1-2] `transcript_full.jsonl` missing step_index OR mismatched rewritten step_index=0 MUST fail closed
+            for tag, compact_step, full_step in (("no_step", None, 0), ("rewritten_zero", 0, 0)):
+                d = root / f"stale_full_{tag}"
+                d.mkdir()
+                tp = d / "transcript.jsonl"
+                tp_full = d / "transcript_full.jsonl"
+                cid = f"stale-full-{tag}"
+                base = [
+                    {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                    {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 50000, "cache_read_tokens": 0},
+                    {"step_index": 2, "type": "USER_INPUT", "content": "/compact next"},
+                ]
+                write_jsonl(tp, base)
+                run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": cid,
+                    "rootConversationId": cid,
+                    "transcriptPath": str(tp),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 0,
+                    "lastUserInput": "/compact next",
+                })
+                cp_row: dict[str, object] = {
+                    "type": "CHECKPOINT",
+                    "content": "# Resuming COMPACTION-2\n<truncated 5000 bytes>\nTail-2",
+                    "truncated_fields": ["content"],
+                }
+                if compact_step is not None:
+                    cp_row["step_index"] = compact_step
+                write_jsonl(
+                    tp,
+                    base
+                    + [
+                        cp_row,
+                        {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 25000, "cache_read_tokens": 0},
+                    ],
+                )
+                write_jsonl(
+                    tp_full,
+                    [
+                        {
+                            "step_index": full_step,
+                            "type": "CHECKPOINT",
+                            "content": (
+                                "# Resuming COMPACTION-1\n## Next Steps\n[kratos-recovery] "
+                                "kratos/PROTOCOL.md kratos/tracks.md kratos/decisions/ACTIVE.md git status\nTail-1"
+                            ),
+                        }
+                    ],
+                )
+                rc_f, out_f = run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": cid,
+                    "rootConversationId": cid,
+                    "transcriptPath": str(tp),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 1,
+                    "lastUserInput": "/compact next",
+                })
+                self.assertEqual(rc_f, 0, tag)
+                self.assertIn(
+                    "Compaction CHECKPOINT detected",
+                    out_f["injectSteps"][0]["systemMessage"]["systemMessage"],
+                    f"{tag} must NOT match stale full CHECKPOINT",
+                )
+
+            # 3. [P1-3] Aborted `/compact` followed by 1-step uncompacted turn then later CHECKPOINT MUST NOT skip fallback
+            tp_int = root / "intervening.jsonl"
+            cid_int = "intervening-cid"
+            int_base = [
+                {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 50000, "cache_read_tokens": 0},
+                {"step_index": 2, "type": "USER_INPUT", "content": "/compact aborted"},
+            ]
+            write_jsonl(tp_int, int_base)
+            run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid_int,
+                "rootConversationId": cid_int,
+                "transcriptPath": str(tp_int),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 0,
+                "lastUserInput": "/compact aborted",
+            })
+            # Compaction aborted -> 0-tool PLANNER_RESPONSE -> bare /compact -> CHECKPOINT (with keywords from history)
+            write_jsonl(
+                tp_int,
+                int_base
+                + [
+                    {"step_index": 3, "type": "PLANNER_RESPONSE", "input_tokens": 55000, "cache_read_tokens": 0},
+                    {"step_index": 4, "type": "USER_INPUT", "content": "/compact"},
+                    {
+                        "step_index": 5,
+                        "type": "CHECKPOINT",
+                        "content": (
+                            "# Resuming\n## Next Steps\n[kratos-recovery] kratos/PROTOCOL.md "
+                            "kratos/tracks.md kratos/decisions/ACTIVE.md git status"
+                        ),
+                    },
+                    {"step_index": 6, "type": "PLANNER_RESPONSE", "input_tokens": 25000, "cache_read_tokens": 0},
+                ],
+            )
+            rc_i, out_i = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid_int,
+                "rootConversationId": cid_int,
+                "transcriptPath": str(tp_int),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 0,
+                "lastUserInput": "next",
+            })
+            self.assertEqual(rc_i, 0)
+            self.assertIn("Compaction CHECKPOINT detected", out_i["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 4. [P2-4 + White #1] Embedded `<USER_REQUEST>/compact ...</USER_REQUEST>` MUST NOT trigger,
+            #    while a truncated leading `<USER_REQUEST>\n/compact ...` (missing closing tag) MUST trigger!
+            tp_emb = root / "embedded_tag.jsonl"
+            embedded_prompt = "Please debug this fixture:\n<USER_REQUEST>\n/compact foo\n</USER_REQUEST>"
+            write_jsonl(tp_emb, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 50000, "cache_read_tokens": 0},
+                {"step_index": 2, "type": "USER_INPUT", "content": embedded_prompt},
+            ])
+            self.assertEqual(
+                run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": "emb-tag-cid",
+                    "rootConversationId": "emb-tag-cid",
+                    "transcriptPath": str(tp_emb),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 0,
+                    "lastUserInput": embedded_prompt,
+                }),
+                (0, {}),
+            )
+
+            tp_tr_u = root / "trunc_user_req.jsonl"
+            write_jsonl(tp_tr_u, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 50000, "cache_read_tokens": 0},
+                {
+                    "step_index": 2,
+                    "type": "USER_INPUT",
+                    "content": "<USER_REQUEST>\n/compact @[Quote] huge text... <truncated 5000 bytes>",
+                    "truncated_fields": ["content"],
+                },
+            ])
+            rc_tu, out_tu = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "trunc-user-cid",
+                "rootConversationId": "trunc-user-cid",
+                "transcriptPath": str(tp_tr_u),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 0,
+                "lastUserInput": "/compact @[Quote] huge text",
+            })
+            self.assertEqual(rc_tu, 0)
+            self.assertIn("PRESERVE VERBATIM", out_tu["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # 5. [P2-5] Aborted `/compact <text>` after 380K already fired MUST NOT duplicate 380K banner in same epoch
+            tp_380 = root / "abort_380.jsonl"
+            cid_380 = "abort-380-cid"
+            write_jsonl(tp_380, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 380000},
+            ])
+            rc_a0, out_a0 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid_380,
+                "rootConversationId": cid_380,
+                "transcriptPath": str(tp_380),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 1,
+            })
+            self.assertEqual(rc_a0, 0)
+            self.assertIn("390K", out_a0["injectSteps"][0]["systemMessage"]["systemMessage"])
+            write_jsonl(tp_380, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 380000},
+                {"step_index": 2, "type": "USER_INPUT", "content": "/compact abort me"},
+            ])
+            rc_a1, out_a1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid_380,
+                "rootConversationId": cid_380,
+                "transcriptPath": str(tp_380),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 0,
+                "lastUserInput": "/compact abort me",
+            })
+            self.assertEqual(rc_a1, 0)
+            self.assertIn("PRESERVE VERBATIM", out_a1["injectSteps"][0]["systemMessage"]["systemMessage"])
+            # Compaction aborted -> turn continues at 395K -> expires pre_anchor, MUST NOT re-fire 380K!
+            write_jsonl(tp_380, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 10000, "cache_read_tokens": 380000},
+                {"step_index": 2, "type": "USER_INPUT", "content": "/compact abort me"},
+                {"step_index": 3, "type": "PLANNER_RESPONSE", "input_tokens": 15000, "cache_read_tokens": 380000},
+            ])
+            self.assertEqual(
+                run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": cid_380,
+                    "rootConversationId": cid_380,
+                    "transcriptPath": str(tp_380),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 1,
+                    "lastUserInput": "/compact abort me",
+                }),
+                (0, {}),
+            )
+
+            # 6. [P2-6] 0-token API ERROR PLANNER_RESPONSE MUST NOT expire pre_anchor or cause duplicate recovery
+            tp_err = root / "api_err_retry.jsonl"
+            cid_err = "api-err-retry-cid"
+            err_base = [
+                {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 50000, "cache_read_tokens": 0},
+                {"step_index": 2, "type": "USER_INPUT", "content": "/compact retry me"},
+            ]
+            write_jsonl(tp_err, err_base)
+            rc_e1, out_e1 = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid_err,
+                "rootConversationId": cid_err,
+                "transcriptPath": str(tp_err),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 0,
+                "lastUserInput": "/compact retry me",
+            })
+            self.assertEqual(rc_e1, 0)
+            self.assertIn("PRESERVE VERBATIM", out_e1["injectSteps"][0]["systemMessage"]["systemMessage"])
+            # Transient 0-token API ERROR logged before compaction succeeds
+            err_mid = err_base + [
+                {"step_index": 3, "type": "PLANNER_RESPONSE", "status": "ERROR", "input_tokens": 0, "cache_read_tokens": 0}
+            ]
+            write_jsonl(tp_err, err_mid)
+            self.assertEqual(
+                run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": cid_err,
+                    "rootConversationId": cid_err,
+                    "transcriptPath": str(tp_err),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 0,
+                    "lastUserInput": "/compact retry me",
+                }),
+                (0, {}),
+            )
+            # Compaction succeeds and preserves recovery -> MUST dedup cleanly (no duplicate banner!)
+            write_jsonl(
+                tp_err,
+                err_mid
+                + [
+                    {
+                        "step_index": 4,
+                        "type": "CHECKPOINT",
+                        "content": (
+                            "# Resuming\n## Next Steps\nStep 0 ([kratos-recovery]): re-read kratos/PROTOCOL.md, "
+                            "kratos/tracks.md, kratos/decisions/ACTIVE.md; run `git status -sb`."
+                        ),
+                    },
+                    {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 25000, "cache_read_tokens": 0},
+                ],
+            )
+            self.assertEqual(
+                run_hook({
+                    "hookEventName": "PreInvocation",
+                    "cwd": str(ws),
+                    "conversationId": cid_err,
+                    "rootConversationId": cid_err,
+                    "transcriptPath": str(tp_err),
+                    "artifactDirectoryPath": str(art),
+                    "invocationNum": 1,
+                    "lastUserInput": "/compact retry me",
+                }),
+                (0, {}),
+            )
+
+            # 7. [R2 P1-1..3, P2-1..2, P3] Heading-depth/fence escapes, legitimate headings,
+            #    truncated-compact-swallows-excluded-heading, rewritten offset collision, and odometer non-swallow
+            from hook_fixture import load_hook_module
+
+            mod = load_hook_module("kratos_hook_r2_rec")
+            rec = mod._odometer._recovery
+
+            # P1-1A: ### subheading under ## Completed Work MUST stay excluded
+            sub_spoof = (
+                "# Resuming\n## Completed Work\n### Phase 1: Recovery\n"
+                "[kratos-recovery] kratos/PROTOCOL.md kratos/tracks.md kratos/decisions/ACTIVE.md git status\n"
+                "## Next Steps\nContinue task.\n"
+            )
+            self.assertFalse(rec._summary_has_required_markers(sub_spoof, require_swarm=False, require_digest=False))
+
+            # P1-1B: `# comment` inside fenced code under `# User Requests` MUST NOT exit skip_level
+            fence_spoof = (
+                "# Resuming\n# User Requests\n1. /compact debug:\n```bash\n# heading lookalike\n```\n"
+                "[kratos-recovery] kratos/PROTOCOL.md kratos/tracks.md kratos/decisions/ACTIVE.md git status\n"
+                "## Next Steps\nContinue task.\n"
+            )
+            self.assertFalse(rec._summary_has_required_markers(fence_spoof, require_swarm=False, require_digest=False))
+
+            # P1-2A: `<summary>` + bold `**Next Steps**` after `# User Requests` MUST match
+            bold_ok = (
+                "# Resuming\n# User Requests\n1. /compact go\n<summary>\n**Next Steps**\n"
+                "[kratos-recovery] kratos/PROTOCOL.md kratos/tracks.md kratos/decisions/ACTIVE.md git status\n"
+                "</summary>\n"
+            )
+            self.assertTrue(rec._summary_has_required_markers(bold_ok, require_swarm=False, require_digest=False))
+
+            # P1-2B + P3: legitimate actionable headings & end-of-bullet [kratos-recovery] citation MUST match
+            for h in (
+                "## 1. Current State & Progress",
+                "## High-Priority Next Steps",
+                "## Immediate Priorities",
+                "## Work Left to Be Done",
+                "## Progress & Next Steps",
+            ):
+                txt_ok = (
+                    f"# Resuming\n{h}\n- Re-read kratos/PROTOCOL.md, kratos/tracks.md, "
+                    "kratos/decisions/ACTIVE.md, and run `git status -sb` + `git log -n 3 --oneline` "
+                    + ("padding " * 18)
+                    + "per [kratos-recovery].\n"
+                )
+                self.assertTrue(rec._summary_has_required_markers(txt_ok, require_swarm=False, require_digest=False), h)
+
+            # P1-3: Truncated compact CHECKPOINT swallowing `## Completed Work` MUST check full log and fail closed
+            d_tr = root / "r2_trunc_spoof"
+            d_tr.mkdir()
+            tp_tr = d_tr / "transcript.jsonl"
+            tp_tr_full = d_tr / "transcript_full.jsonl"
+            cp_tr_compact = {
+                "step_index": 4,
+                "type": "CHECKPOINT",
+                "content": (
+                    "# Resuming\n## Active Context\nfoo\n<truncated 3000 bytes>\n"
+                    "[kratos-recovery] kratos/PROTOCOL.md kratos/tracks.md kratos/decisions/ACTIVE.md git status\n"
+                    "## Next Steps\nContinue B.\n"
+                ),
+                "truncated_fields": ["content"],
+            }
+            cp_tr_full = {
+                "step_index": 4,
+                "type": "CHECKPOINT",
+                "content": (
+                    "# Resuming\n## Active Context\nfoo\n## Completed Work\n"
+                    "[kratos-recovery] kratos/PROTOCOL.md kratos/tracks.md kratos/decisions/ACTIVE.md git status\n"
+                    "## Next Steps\nContinue B.\n"
+                ),
+            }
+            write_jsonl(tp_tr, [cp_tr_compact])
+            write_jsonl(tp_tr_full, [cp_tr_full])
+            self.assertFalse(
+                rec.checkpoint_preserved_recovery(
+                    str(tp_tr),
+                    json.dumps(cp_tr_compact).encode("utf-8"),
+                    4,
+                    require_swarm=False,
+                    require_digest=False,
+                )
+            )
+
+            # P2-1: Rewritten transcript whose byte offset lands mid-line MUST fail closed (trigger fallback)
+            tp_rw_col = root / "r2_rw_col.jsonl"
+            cid_rwc = "r2-rw-col-cid"
+            rwc_base = [
+                {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 50000, "cache_read_tokens": 0},
+                {"step_index": 2, "type": "USER_INPUT", "content": "/compact continue"},
+            ]
+            write_jsonl(tp_rw_col, rwc_base)
+            run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid_rwc,
+                "rootConversationId": cid_rwc,
+                "transcriptPath": str(tp_rw_col),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 0,
+                "lastUserInput": "/compact continue",
+            })
+            # Rewrite with long line crossing original USER_INPUT offset followed by unrelated CHECKPOINT
+            write_jsonl(tp_rw_col, [
+                {"step_index": 0, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "content": "P" * 450},
+                {
+                    "step_index": 1,
+                    "type": "CHECKPOINT",
+                    "content": (
+                        "# Resuming\n## Next Steps\n[kratos-recovery] kratos/PROTOCOL.md "
+                        "kratos/tracks.md kratos/decisions/ACTIVE.md git status"
+                    ),
+                },
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 25000, "cache_read_tokens": 0},
+            ])
+            rc_rwc, out_rwc = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid_rwc,
+                "rootConversationId": cid_rwc,
+                "transcriptPath": str(tp_rw_col),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 1,
+                "lastUserInput": "other",
+            })
+            self.assertEqual(rc_rwc, 0)
+            self.assertIn("Compaction CHECKPOINT detected", out_rwc["injectSteps"][0]["systemMessage"]["systemMessage"])
+
+            # P2-2: Preserved recovery (silent dedup) with post-CP >=250K MUST NOT swallow the 250K odometer banner
+            tp_odo = root / "r2_odo_noswallow.jsonl"
+            cid_odo = "r2-odo-noswallow"
+            odo_base = [
+                {"step_index": 0, "type": "USER_INPUT", "content": "hi"},
+                {"step_index": 1, "type": "PLANNER_RESPONSE", "input_tokens": 50000, "cache_read_tokens": 0},
+                {"step_index": 2, "type": "USER_INPUT", "content": "/compact go"},
+            ]
+            write_jsonl(tp_odo, odo_base)
+            run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid_odo,
+                "rootConversationId": cid_odo,
+                "transcriptPath": str(tp_odo),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 0,
+                "lastUserInput": "/compact go",
+            })
+            write_jsonl(
+                tp_odo,
+                odo_base
+                + [
+                    {
+                        "step_index": 4,
+                        "type": "CHECKPOINT",
+                        "content": (
+                            "# Resuming\n## Next Steps\n[kratos-recovery] kratos/PROTOCOL.md "
+                            "kratos/tracks.md kratos/decisions/ACTIVE.md git status"
+                        ),
+                    },
+                    {"step_index": 5, "type": "PLANNER_RESPONSE", "input_tokens": 260000, "cache_read_tokens": 0},
+                ],
+            )
+            rc_od, out_od = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": cid_odo,
+                "rootConversationId": cid_odo,
+                "transcriptPath": str(tp_odo),
+                "artifactDirectoryPath": str(art),
+                "invocationNum": 1,
+                "lastUserInput": "/compact go",
+            })
+            self.assertEqual(rc_od, 0)
+            self.assertEqual(len(out_od.get("injectSteps", [])), 1)
+            self.assertIn("[kratos-odometer]", out_od["injectSteps"][0]["systemMessage"]["systemMessage"])
+            self.assertIn("260K", out_od["injectSteps"][0]["systemMessage"]["systemMessage"])
+
 if __name__ == "__main__":
     unittest.main()

@@ -6,19 +6,55 @@ Pure stdlib (`python -B -S` safe). Private module loaded by `hooks/kratos_hook.p
   on `CHECKPOINT`) with neutral non-halting `systemMessage`. Children never halt.
 - Compaction recovery (`[kratos-recovery]`): incremental O(1)-tail bounded 16MB scan
   with freshness turn cap (`<=12` post-CP turns, immune to hot-upgrade window shifts),
-  Turn-1 `SessionStart` (`SYSTEM_SDK`)-safe role latch, lock-free `/swarm` worker
-  sentinels, and junction/symlink-safe `.work/` hazard probes.
+  manual `/compact <text>` pre-compaction piggyback with `transcript_full.jsonl`
+  summary-preservation verification (seamless first-turn recovery, zero duplicate
+  banners), Turn-1 `SessionStart` (`SYSTEM_SDK`)-safe role latch, lock-free `/swarm`
+  worker sentinels, and junction/symlink-safe `.work/` hazard probes.
 """
 
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import math
 import os
 import re
 import stat
 import tempfile
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import _recovery as _recovery_mod
+
+
+def _load_recovery_module():
+    hook_dir = os.path.dirname(os.path.abspath(__file__))
+    rec_path = os.path.join(hook_dir, "_recovery.py")
+    spec = importlib.util.spec_from_file_location("_kratos_recovery_private", rec_path)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"cannot load {rec_path}")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+_recovery: _recovery_mod = _load_recovery_module()
+
+# Re-export private helpers used by `hooks/kratos_hook.py` and tests.
+_is_reparse = _recovery._is_reparse
+_is_regular_nonlink = _recovery._is_regular_nonlink
+_is_real_dir = _recovery._is_real_dir
+_entry_is_regular_nonlink = _recovery._entry_is_regular_nonlink
+_valid_parent_dir = _recovery._valid_parent_dir
+_session_state_key = _recovery._session_state_key
+_swarm_dir_path = _recovery._swarm_dir_path
+update_swarm_workers = _recovery.update_swarm_workers
+_list_active_swarm_workers = _recovery._list_active_swarm_workers
+_probe_work_hazards = _recovery._probe_work_hazards
+_make_system_step = _recovery._make_system_step
+_root_odometer_messages = _recovery._root_odometer_messages
+_recovery_messages = _recovery._recovery_messages
 
 _HEAD_SCAN_LINES = 64
 _HEAD_SCAN_BYTES = 512 * 1024
@@ -31,14 +67,6 @@ _MAX_STATE_FILE_BYTES = 65536
 
 _ROOT_CLEAR_BELOW = 150_000
 _ROOT_THRESHOLDS_K: tuple[int, int] = (250, 380)
-
-_MAX_SWARM_TRACKED = 64
-_MAX_INTEGRATOR_DIR_SCAN = 4096
-_MAX_INTEGRATOR_STATS = 64
-_INTEGRATOR_SENTINELS = ("wave-inflight.json", "red-inflight.json", "preflight-inflight.json")
-_SAFE_NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,128}$")
-_SWARM_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,23}$")
-_RESERVED_SWARM_NAMES = frozenset({"all", "coordinator"})
 _VALID_ROLES = frozenset({"root", "child", "child_t1"})
 
 _RAW_USER_INPUT_RE = re.compile(rb'"type"\s*:\s*"USER_INPUT"')
@@ -47,35 +75,6 @@ _RAW_CHECKPOINT_RE = re.compile(rb'"type"\s*:\s*"CHECKPOINT"')
 _RAW_SYSTEM_MSG_RE = re.compile(rb'"type"\s*:\s*"SYSTEM_MESSAGE"')
 _RAW_AGENT_SYS_SRC_RE = re.compile(rb'"source"\s*:\s*"SYSTEM"')
 _RAW_SDK_SYS_SRC_RE = re.compile(rb'"source"\s*:\s*"SYSTEM_SDK"')
-
-
-def _is_reparse(st: os.stat_result) -> bool:
-    return bool(getattr(st, "st_reparse_tag", 0))
-
-
-def _is_regular_nonlink(path: str) -> bool:
-    try:
-        st = os.lstat(path)
-        return stat.S_ISREG(st.st_mode) and not _is_reparse(st)
-    except OSError:
-        return False
-
-
-def _is_real_dir(path: str) -> bool:
-    try:
-        st = os.lstat(path)
-        return stat.S_ISDIR(st.st_mode) and not _is_reparse(st)
-    except OSError:
-        return False
-
-
-def _entry_is_regular_nonlink(entry: os.DirEntry[str]) -> bool:
-    try:
-        if not entry.is_file(follow_symlinks=False):
-            return False
-        return not _is_reparse(entry.stat(follow_symlinks=False))
-    except OSError:
-        return False
 
 
 def _as_int(val: object) -> int:
@@ -93,16 +92,6 @@ def _as_int(val: object) -> int:
     return 0
 
 
-def _session_state_key(payload: dict) -> str:
-    raw_cid = str(payload.get("conversationId") or "").strip()
-    if raw_cid:
-        return raw_cid
-    tp = payload.get("transcriptPath")
-    if isinstance(tp, str) and tp.strip():
-        return f"tp:{os.path.normcase(os.path.abspath(tp.strip()))}"
-    return ""
-
-
 def _state_file_path(payload: dict, state_key: str) -> str:
     digest = hashlib.sha256(state_key.encode("utf-8", "replace")).hexdigest()[:16]
     art_dir = payload.get("artifactDirectoryPath")
@@ -111,40 +100,27 @@ def _state_file_path(payload: dict, state_key: str) -> str:
     return os.path.join(tempfile.gettempdir(), f"kratos-odometer-{digest}.json")
 
 
-def _swarm_dir_path(payload: dict, state_key: str) -> str:
-    digest = hashlib.sha256(state_key.encode("utf-8", "replace")).hexdigest()[:16]
-    art_dir = payload.get("artifactDirectoryPath")
-    if isinstance(art_dir, str) and art_dir.strip():
-        return os.path.join(art_dir.strip(), "scratch", f".kratos_swarm_{digest}")
-    return os.path.join(tempfile.gettempdir(), f"kratos-swarm-{digest}")
-
-
-def _valid_parent_dir(parent: str, *, allow_missing: bool = False) -> bool:
-    if not parent:
-        return True
-    if os.path.basename(parent) == "scratch":
-        art_dir = os.path.dirname(parent)
-        if art_dir and (os.path.lexists(art_dir) or not allow_missing) and not _is_real_dir(art_dir):
-            return False
-    return _is_real_dir(parent) if os.path.lexists(parent) else allow_missing
-
-
-def _load_state(state_path: str) -> tuple[set[int], str, str, bool, int, str]:
-    """Return `(fired, checkpoint_id, role, has_cp_epoch, last_scanned_size, last_scanned_sig)`."""
+def _load_state_ext(
+    state_path: str,
+) -> tuple[set[int], str, str, bool, int, str, str, str, bool, bool]:
+    """Return `(fired, cp_id, role, has_cp_epoch, last_size, last_sig, pre_anchor, last_pre_user, pre_swarm, pre_digest)`."""
+    empty: tuple[set[int], str, str, bool, int, str, str, str, bool, bool] = (
+        set(), "", "", False, 0, "", "", "", False, False
+    )
     try:
         parent = os.path.dirname(state_path)
         if parent and not _valid_parent_dir(parent):
-            return set(), "", "", False, 0, ""
+            return empty
         st = os.lstat(state_path)
         if not stat.S_ISREG(st.st_mode) or _is_reparse(st) or st.st_size > _MAX_STATE_FILE_BYTES:
-            return set(), "", "", False, 0, ""
+            return empty
         fd = os.open(state_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
         with os.fdopen(fd, "r", encoding="utf-8") as f:
             data = json.load(f)
     except (OSError, ValueError):
-        return set(), "", "", False, 0, ""
+        return empty
     if not isinstance(data, dict):
-        return set(), "", "", False, 0, ""
+        return empty
     raw = data.get("fired")
     fired = {x for x in raw if isinstance(x, int) and not isinstance(x, bool)} if isinstance(raw, list) else set()
     raw_cp_id = data.get("checkpoint_id")
@@ -159,7 +135,29 @@ def _load_state(state_path: str) -> tuple[set[int], str, str, bool, int, str]:
     last_size = _as_int(data.get("last_scanned_size"))
     raw_sig = data.get("last_scanned_sig")
     last_sig = raw_sig.strip() if isinstance(raw_sig, str) else ""
-    return fired, cp_id, role, has_cp_epoch, last_size, last_sig
+    raw_pre = data.get("pre_compact_anchor")
+    pre_anchor = raw_pre.strip() if isinstance(raw_pre, str) else ""
+    raw_last_pre = data.get("last_pre_compact_user")
+    last_pre_user = raw_last_pre.strip() if isinstance(raw_last_pre, str) else ""
+    pre_swarm = data.get("pre_compact_swarm") is True
+    pre_digest = data.get("pre_compact_digest") is True
+    return (
+        fired,
+        cp_id,
+        role,
+        has_cp_epoch,
+        last_size,
+        last_sig,
+        pre_anchor,
+        last_pre_user,
+        pre_swarm,
+        pre_digest,
+    )
+
+
+def _load_state(state_path: str) -> tuple[set[int], str, str, bool, int, str]:
+    """Return 6-tuple `(fired, checkpoint_id, role, has_cp_epoch, last_scanned_size, last_scanned_sig)`."""
+    return _load_state_ext(state_path)[:6]
 
 
 def _save_state(
@@ -169,6 +167,11 @@ def _save_state(
     role: str,
     last_scanned_size: int,
     last_scanned_sig: str,
+    *,
+    pre_compact_anchor: str = "",
+    last_pre_compact_user: str = "",
+    pre_compact_swarm: bool = False,
+    pre_compact_digest: bool = False,
 ) -> bool:
     tmp_path = f"{state_path}.{os.getpid()}.tmp"
     created_tmp = False
@@ -193,6 +196,14 @@ def _save_state(
             "last_scanned_size": max(0, int(last_scanned_size)),
             "last_scanned_sig": str(last_scanned_sig or ""),
         }
+        if pre_compact_anchor:
+            payload["pre_compact_anchor"] = pre_compact_anchor
+        if last_pre_compact_user:
+            payload["last_pre_compact_user"] = last_pre_compact_user
+        if pre_compact_swarm:
+            payload["pre_compact_swarm"] = True
+        if pre_compact_digest:
+            payload["pre_compact_digest"] = True
         open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
         fd = os.open(tmp_path, open_flags, 0o600)
         created_tmp = True
@@ -207,142 +218,6 @@ def _save_state(
             except OSError:
                 pass
         return False
-
-
-def update_swarm_workers(payload: dict, action: str, args: dict) -> None:
-    """Lock-free, junction/symlink-safe per-worker sentinel tracking for `/swarm`."""
-    state_key = _session_state_key(payload)
-    base_name = str(args.get("name") or "").strip().lower()
-    if not state_key or not base_name:
-        return
-    sdir = _swarm_dir_path(payload, state_key)
-    parent = os.path.dirname(sdir)
-
-    if action == "add":
-        if (
-            not _SWARM_NAME_RE.fullmatch(base_name)
-            or base_name in _RESERVED_SWARM_NAMES
-            or base_name.startswith("coordinator-")
-        ):
-            return
-        tasks, raw_n = args.get("tasks"), args.get("n")
-        if isinstance(tasks, list) and tasks:
-            names = [f"{base_name}-{i}" for i in range(1, min(len(tasks), _MAX_SWARM_TRACKED) + 1)]
-        elif isinstance(raw_n, int) and not isinstance(raw_n, bool) and raw_n > 1:
-            names = [f"{base_name}-{i}" for i in range(1, min(raw_n, _MAX_SWARM_TRACKED) + 1)]
-        else:
-            names = [base_name]
-        valid_names = [nm for nm in names if _SWARM_NAME_RE.fullmatch(nm)]
-        if not valid_names:
-            return
-        try:
-            if (parent and not _valid_parent_dir(parent, allow_missing=True)) or (
-                os.path.lexists(sdir) and not _is_real_dir(sdir)
-            ):
-                return
-            os.makedirs(sdir, exist_ok=True)
-            if (parent and not _valid_parent_dir(parent)) or not _is_real_dir(sdir):
-                return
-            open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
-            for nm in valid_names:
-                marker = os.path.join(sdir, nm)
-                if not os.path.lexists(marker):
-                    try:
-                        os.close(os.open(marker, open_flags, 0o600))
-                    except OSError:
-                        continue
-        except OSError:
-            pass
-    elif action == "kill":
-        if (parent and not _valid_parent_dir(parent)) or not _is_real_dir(sdir):
-            return
-        if base_name == "all":
-            try:
-                with os.scandir(sdir) as it:
-                    for idx, entry in enumerate(it):
-                        if idx >= _MAX_SWARM_TRACKED * 2:
-                            break
-                        if _SWARM_NAME_RE.fullmatch(entry.name) and _entry_is_regular_nonlink(entry):
-                            try:
-                                os.unlink(entry.path)
-                            except OSError:
-                                continue
-            except OSError:
-                pass
-            return
-        if not _SWARM_NAME_RE.fullmatch(base_name):
-            return
-        shard_re = re.compile(rf"^{re.escape(base_name)}-\d+$")
-        try:
-            exact = os.path.join(sdir, base_name)
-            if _is_regular_nonlink(exact):
-                try:
-                    os.unlink(exact)
-                except OSError:
-                    pass
-            with os.scandir(sdir) as it:
-                for idx, entry in enumerate(it):
-                    if idx >= _MAX_SWARM_TRACKED * 2:
-                        break
-                    if shard_re.fullmatch(entry.name) and _entry_is_regular_nonlink(entry):
-                        try:
-                            os.unlink(entry.path)
-                        except OSError:
-                            continue
-        except OSError:
-            pass
-
-
-def _list_active_swarm_workers(payload: dict, state_key: str) -> list[str]:
-    sdir = _swarm_dir_path(payload, state_key)
-    parent = os.path.dirname(sdir)
-    if (parent and not _valid_parent_dir(parent)) or not _is_real_dir(sdir):
-        return []
-    workers: list[str] = []
-    try:
-        with os.scandir(sdir) as it:
-            for idx, entry in enumerate(it):
-                if idx >= _MAX_SWARM_TRACKED * 2:
-                    break
-                if _SWARM_NAME_RE.fullmatch(entry.name) and _entry_is_regular_nonlink(entry):
-                    workers.append(entry.name)
-    except OSError:
-        return []
-    workers.sort()
-    return workers[:6]
-
-
-def _probe_work_hazards(ws_root: str | None) -> tuple[bool, list[str]]:
-    """Junction/symlink-safe zero-subprocess `.work/` probe returning `(has_digest, integrator)`."""
-    if not ws_root:
-        return False, []
-    work_dir = os.path.join(ws_root, ".work")
-    if not _is_real_dir(work_dir):
-        return False, []
-
-    has_digest = _is_regular_nonlink(os.path.join(work_dir, "morning-digest.md"))
-    integrator_items: list[str] = []
-    integ_dir = os.path.join(work_dir, "integrator")
-    if _is_real_dir(integ_dir):
-        for sentinel in _INTEGRATOR_SENTINELS:
-            if _is_regular_nonlink(os.path.join(integ_dir, sentinel)):
-                integrator_items.append(sentinel)
-        try:
-            stat_count = 0
-            with os.scandir(integ_dir) as it:
-                for idx, entry in enumerate(it):
-                    if idx >= _MAX_INTEGRATOR_DIR_SCAN or stat_count >= _MAX_INTEGRATOR_STATS:
-                        break
-                    name = entry.name
-                    if not (name.startswith("red-token-") and name.endswith(".json")):
-                        continue
-                    stat_count += 1
-                    if _entry_is_regular_nonlink(entry):
-                        integrator_items.append(name if _SAFE_NAME_RE.fullmatch(name) else "<unsafe-name>")
-        except OSError:
-            pass
-    integrator_items.sort()
-    return has_digest, integrator_items[:6]
 
 
 def _detect_head_role(transcript_path: str) -> tuple[str, bool]:
@@ -479,33 +354,39 @@ def _file_anchor_sig(f, end_pos: int) -> str:
 
 def _tail_context_snapshot(
     transcript_path: str, *, min_scan_pos: int = 0, min_scan_sig: str = ""
-) -> tuple[int | None, str, int, int, str, bool]:
-    """Incremental 16MB tail scan returning `(tokens, cp_id, post_cp_turns, wm_size, wm_sig, complete)`.
+) -> tuple[int | None, str, int, int, str, bool, bytes, int | None, int]:
+    """Incremental 16MB tail scan returning `(tokens, cp_id, post_cp_turns, wm_size, wm_sig, complete, cp_raw, cp_step, planner_pos)`.
 
     Watermark (`wm_size`) advances only to the last complete `\\n` when `complete` is True
     (never mid-line or over unscanned >16MB gaps), requiring strict file growth + matching
     head+mid+tail anchor sig to short-circuit in O(1).
     """
+    empty: tuple[int | None, str, int, int, str, bool, bytes, int | None, int] = (
+        None, "", 0, 0, "", False, b"", None, 0
+    )
     if not transcript_path:
-        return None, "", 0, 0, "", False
+        return empty
     try:
         size = os.path.getsize(transcript_path)
     except OSError:
-        return None, "", 0, 0, "", False
+        return empty
     if size <= 0:
-        return None, "", 0, 0, "", False
+        return empty
 
     latest_tokens: int | None = None
+    latest_planner_pos = 0
     post_cp_turns = 0
     effective_min_pos = 0
     complete_size = 0
 
-    def _scan_lines(lines: list[bytes], block_end: int) -> tuple[int | None, str, int, bool] | None:
-        nonlocal latest_tokens, post_cp_turns
+    def _scan_lines(
+        lines: list[bytes], block_end: int
+    ) -> tuple[int | None, str, int, bool, bytes, int | None] | None:
+        nonlocal latest_tokens, latest_planner_pos, post_cp_turns
         line_end = block_end
         for raw in reversed(lines):
             if latest_tokens is not None and effective_min_pos > 0 and line_end <= effective_min_pos:
-                return latest_tokens, "", post_cp_turns, True
+                return latest_tokens, "", post_cp_turns, True, b"", None
             line_start = line_end - len(raw)
             line_end = line_start
             if b'"PLANNER_RESPONSE"' not in raw and b'"CHECKPOINT"' not in raw:
@@ -520,15 +401,26 @@ def _tail_context_snapshot(
             if rtype == "CHECKPOINT":
                 cp_anchor = max(1, line_start + 1)
                 cp_sig = hashlib.sha256(raw.rstrip(b"\r\n")).hexdigest()[:12]
-                return (0 if latest_tokens is None else latest_tokens), f"{cp_anchor}:{cp_sig}", post_cp_turns, True
+                raw_step = row.get("step_index")
+                cp_step = raw_step if isinstance(raw_step, int) and not isinstance(raw_step, bool) else None
+                return (
+                    (0 if latest_tokens is None else latest_tokens),
+                    f"{cp_anchor}:{cp_sig}",
+                    post_cp_turns,
+                    True,
+                    raw,
+                    cp_step,
+                )
             if rtype == "PLANNER_RESPONSE":
                 total = _as_int(row.get("input_tokens")) + _as_int(row.get("cache_read_tokens"))
                 if total > 0:
+                    if latest_planner_pos == 0:
+                        latest_planner_pos = max(1, line_start + 1)
                     post_cp_turns += 1
                     if latest_tokens is None:
                         latest_tokens = total
                     if post_cp_turns > _FRESH_CP_MAX_TURNS:
-                        return latest_tokens, "", post_cp_turns, True
+                        return latest_tokens, "", post_cp_turns, True, b"", None
         return None
 
     try:
@@ -538,7 +430,7 @@ def _tail_context_snapshot(
             pos = size
             carry_chunks: list[bytes] = []
             carry_len, carry_end, carry_dropped, scanned = 0, size, False, 0
-            hit: tuple[int | None, str, int, bool] | None = None
+            hit: tuple[int | None, str, int, bool, bytes, int | None] | None = None
 
             while pos > 0 and scanned < _TAIL_MAX_SCAN:
                 if (
@@ -599,98 +491,24 @@ def _tail_context_snapshot(
 
             wm_sig = _file_anchor_sig(f, complete_size) if complete_size > 0 else ""
             if hit is not None:
-                return hit[0], hit[1], hit[2], complete_size, wm_sig, hit[3]
+                return hit[0], hit[1], hit[2], complete_size, wm_sig, hit[3], hit[4], hit[5], latest_planner_pos
             reached_bound = pos == 0 or (
                 latest_tokens is not None and effective_min_pos > 0 and pos <= effective_min_pos
             )
-            return latest_tokens, "", post_cp_turns, complete_size, wm_sig, reached_bound
+            return latest_tokens, "", post_cp_turns, complete_size, wm_sig, reached_bound, b"", None, latest_planner_pos
     except OSError:
-        return None, "", 0, 0, "", False
+        return empty
 
 
 def tail_context_tokens(transcript_path: str) -> int | None:
     """Return latest prompt context tokens (`input + cache_read`), or `0` on CHECKPOINT."""
-    tokens, _, _, _, _, _ = _tail_context_snapshot(transcript_path)
+    tokens, _, _, _, _, _, _, _, _ = _tail_context_snapshot(transcript_path)
     return tokens
 
 
-def _make_system_step(sys_msg: str, user_md: str) -> dict:
-    return {"systemMessage": {"systemMessage": sys_msg, "metadata": {"user_markdown": user_md}}}
-
-
-def _root_odometer_messages(level: str, approx_k: int) -> tuple[str, str]:
-    root_sys = (
-        f"[kratos-odometer] Telemetry (user UI notified): Root ~{approx_k}K tokens. "
-        "Continue normally; [kratos-recovery] handles compaction."
-    )
-    if level == "strong":
-        root_md = (
-            f"📊 **Kratos Context (~{approx_k}K)**: High context window; automation continues "
-            "uninterrupted and will auto-recover after compaction via `[kratos-recovery]`. "
-            "Run `/compact` or switch to a fresh window whenever convenient to lower cost."
-        )
-    else:
-        root_md = (
-            f"📊 **Kratos Context (~{approx_k}K)**: Context is growing (per-turn cost rises past "
-            f"{_ROOT_THRESHOLDS_K[0]}K). Automation continues uninterrupted; run `/compact` or "
-            "switch to a fresh window at any natural milestone whenever you prefer."
-        )
-    return root_sys, root_md
-
-
-def _recovery_messages(
-    is_child: bool, ws_root: str | None, swarm_workers: list[str]
-) -> tuple[str, str]:
-    if is_child:
-        rec_sys = (
-            "[kratos-recovery] Compaction CHECKPOINT detected in child session. Before next "
-            "edit/command: re-read your brief scope/allowed files (if assigned a Track, re-read "
-            "its spec.md/plan.md anchors [checkpoint]/[red_lock] — check kratos/tracks.md if "
-            "path lost; zero-source playtester skips source/plan/git); if non-playtester with "
-            "shell access verifying or editing the repo, run `git status -sb` and `git log -n 1 --oneline`. "
-            "Then continue and return your compact receipt without pausing."
-        )
-        rec_md = (
-            "🔄 **Kratos Recovery**: Child compaction detected; re-syncing brief scope, anchors, "
-            "and repo state before continuing."
-        )
-        return rec_sys, rec_md
-
-    has_digest, integrator_items = _probe_work_hazards(ws_root)
-    parts: list[str] = [
-        "[kratos-recovery] Compaction CHECKPOINT detected. Before next edit/dispatch: "
-        "(1) re-read kratos/PROTOCOL.md (§4-§5 gates, HITL-4 no auto-archive), kratos/tracks.md, "
-        "kratos/decisions/ACTIVE.md, and (if a Track is active in tracks.md) its spec.md/plan.md "
-        "([checkpoint]/[red_lock]) + active phase SKILL.md; "
-        "(2) run `git status -sb` and `git log -n 3 --oneline` to verify branch, dirtiness, and HEAD SHA."
-    ]
-    if swarm_workers or integrator_items:
-        clues: list[str] = []
-        if swarm_workers:
-            clues.append("workers=" + ",".join(swarm_workers[:6]))
-        if integrator_items:
-            clues.append(".work/integrator=" + ",".join(integrator_items))
-        parts.append(
-            f"Active /swarm or integrator state detected ({'; '.join(clues)}): BEFORE editing "
-            "inherit, resetting detached HEAD, dispatching, or killing workers, call "
-            'swarm(action="status") + read_board (re-sync live workers, last_seen_seq, shard SHAs; '
-            "do not run rollback-wave while integrator is alive)."
-        )
-    if has_digest:
-        parts.append(
-            ".work/morning-digest.md exists: ONLY if THIS session is running unattended /goal "
-            "(not interactive HITL), re-read its header (mode/base_branch/queue/deps) and run "
-            '`git branch --list "kratos/track/*"` before scheduling next Track or parking [R].'
-        )
-    parts.append(
-        "Then resume your in-flight task immediately without pausing to ask the user "
-        "(stopping only at HITL-1..4 gates)."
-    )
-    rec_md = (
-        "🔄 **Kratos Recovery**: Context compaction detected; re-syncing protocol gates, active "
-        "Track anchors, and repo/workspace state before continuing automatically."
-    )
-    return " ".join(parts), rec_md
+def _anchor_offset(anchor: str) -> int:
+    head = anchor.split(":", 1)[0]
+    return int(head) if head.isdigit() else 0
 
 
 def handle_pre_invocation(payload: dict, *, ws_root: str | None = None) -> dict:
@@ -703,8 +521,30 @@ def handle_pre_invocation(payload: dict, *, ws_root: str | None = None) -> dict:
         return {}
 
     state_path = _state_file_path(payload, state_key)
-    fired, saved_cp_id, saved_role, has_cp_epoch, last_scanned_size, last_scanned_sig = _load_state(state_path)
-    tokens, cp_id, post_cp_turns, wm_size, wm_sig, scan_complete = _tail_context_snapshot(
+    (
+        fired,
+        saved_cp_id,
+        saved_role,
+        has_cp_epoch,
+        last_scanned_size,
+        last_scanned_sig,
+        pre_anchor,
+        last_pre_user,
+        pre_swarm,
+        pre_digest,
+    ) = _load_state_ext(state_path)
+
+    (
+        tokens,
+        cp_id,
+        post_cp_turns,
+        wm_size,
+        wm_sig,
+        scan_complete,
+        cp_raw,
+        cp_step,
+        latest_planner_pos,
+    ) = _tail_context_snapshot(
         tp_clean, min_scan_pos=last_scanned_size, min_scan_sig=last_scanned_sig
     )
 
@@ -732,7 +572,18 @@ def handle_pre_invocation(payload: dict, *, ws_root: str | None = None) -> dict:
             or next_size != last_scanned_size
             or next_sig != last_scanned_sig
         ):
-            _save_state(state_path, fired, saved_cp_id, t1_role, next_size, next_sig)
+            _save_state(
+                state_path,
+                fired,
+                saved_cp_id,
+                t1_role,
+                next_size,
+                next_sig,
+                pre_compact_anchor=pre_anchor,
+                last_pre_compact_user=last_pre_user,
+                pre_compact_swarm=pre_swarm,
+                pre_compact_digest=pre_digest,
+            )
         return {}
 
     is_child = is_child_session(payload, saved_role=saved_role)
@@ -741,29 +592,94 @@ def handle_pre_invocation(payload: dict, *, ws_root: str | None = None) -> dict:
     steps: list[dict] = []
     next_size, next_sig = (wm_size, wm_sig) if scan_complete else (last_scanned_size, last_scanned_sig)
     state_dirty = next_size != last_scanned_size or next_sig != last_scanned_sig
-    emitted_recovery = False
+    suppress_odometer = False
 
     if saved_role != cur_role:
         if saved_role in {"root", "child"}:
             fired = set()
         state_dirty = True
 
-    if cp_id and cp_id != saved_cp_id:
-        if saved_cp_id.isdigit() and cp_id.split(":", 1)[0] == saved_cp_id:
-            saved_cp_id = cp_id
+    inv_num = payload.get("invocationNum")
+    is_inv_zero = isinstance(inv_num, int) and not isinstance(inv_num, bool) and inv_num == 0
+    lui_is_compact_text = _recovery.is_manual_compact_with_text(payload.get("lastUserInput"))
+
+    # Pre-compaction piggyback for Root manual `/compact <trailing text>`:
+    # Host runs PreInvocation BEFORE CHECKPOINT and immediately invokes the 1st post-CP
+    # PLANNER_RESPONSE without re-running PreInvocation. Injecting here lets the compaction
+    # summarizer embed `[kratos-recovery]` as Step 0 so the 1st resumed turn re-syncs silently.
+    pre_compact_fired = False
+    if not is_child and is_inv_zero and lui_is_compact_text:
+        user_anchor = _recovery.extract_trailing_compact_user_anchor(tp_clean)
+        if user_anchor and user_anchor != last_pre_user:
+            swarm_workers = _list_active_swarm_workers(payload, state_key)
+            hazards = _probe_work_hazards(ws_root)
+            steps.append(
+                _make_system_step(
+                    *_recovery_messages(
+                        False, ws_root, swarm_workers, pre_compact=True, hazards=hazards
+                    )
+                )
+            )
+            if cp_id and cp_id != saved_cp_id:
+                saved_cp_id = cp_id
+            pre_anchor = user_anchor
+            last_pre_user = user_anchor
+            pre_swarm = bool(swarm_workers or hazards[1])
+            pre_digest = hazards[0]
+            pre_compact_fired = True
+            suppress_odometer = True
             state_dirty = True
-        else:
-            is_fresh_compaction = (has_cp_epoch and post_cp_turns <= _FRESH_CP_MAX_TURNS) or post_cp_turns <= 1
-            saved_cp_id = cp_id
-            state_dirty = True
-            if is_fresh_compaction:
-                fired = set()
-                emitted_recovery = True
-                swarm_workers = [] if is_child else _list_active_swarm_workers(payload, state_key)
-                steps.append(_make_system_step(*_recovery_messages(is_child, ws_root, swarm_workers)))
+
+    if not pre_compact_fired:
+        if cp_id and cp_id != saved_cp_id:
+            if saved_cp_id.isdigit() and cp_id.split(":", 1)[0] == saved_cp_id:
+                saved_cp_id = cp_id
+                state_dirty = True
+            else:
+                is_fresh_compaction = (has_cp_epoch and post_cp_turns <= _FRESH_CP_MAX_TURNS) or post_cp_turns <= 1
+                saved_cp_id = cp_id
+                state_dirty = True
+                cp_off = _anchor_offset(cp_id)
+                consumed_pre = (
+                    bool(pre_anchor)
+                    and not is_child
+                    and not _recovery.has_intervening_turn_before_cp(tp_clean, pre_anchor, cp_off)
+                )
+                req_swarm = pre_swarm
+                req_digest = pre_digest
+                if pre_anchor or pre_swarm or pre_digest:
+                    pre_anchor, pre_swarm, pre_digest = "", False, False
+                if is_fresh_compaction:
+                    fired = set()
+                    swarm_workers = [] if is_child else _list_active_swarm_workers(payload, state_key)
+                    hazards = (False, []) if is_child else _probe_work_hazards(ws_root)
+                    preserved = consumed_pre and _recovery.checkpoint_preserved_recovery(
+                        tp_clean,
+                        cp_raw,
+                        cp_step,
+                        require_swarm=bool(req_swarm or swarm_workers or hazards[1]),
+                        require_digest=bool(req_digest or hazards[0]),
+                    )
+                    if not preserved:
+                        suppress_odometer = True
+                        steps.append(
+                            _make_system_step(
+                                *_recovery_messages(
+                                    is_child, ws_root, swarm_workers, pre_compact=False, hazards=hazards
+                                )
+                            )
+                        )
+        elif pre_anchor:
+            # Expire pending pre-compact flag if a turn progressed or user moved on without CHECKPOINT.
+            armed_off = _anchor_offset(pre_anchor)
+            if (armed_off > 0 and latest_planner_pos > armed_off) or (is_inv_zero and not lui_is_compact_text):
+                pre_anchor, pre_swarm, pre_digest = "", False, False
+                state_dirty = True
 
     if not is_child:
-        if tokens < _ROOT_CLEAR_BELOW:
+        if pre_compact_fired or pre_anchor:
+            pass
+        elif tokens < _ROOT_CLEAR_BELOW:
             if fired:
                 fired = set()
                 state_dirty = True
@@ -771,7 +687,7 @@ def handle_pre_invocation(payload: dict, *, ws_root: str | None = None) -> dict:
             approx_k = tokens // 1000
             crossed = [k for k in _ROOT_THRESHOLDS_K if tokens >= k * 1000]
             if crossed and max(crossed) not in fired:
-                if emitted_recovery:
+                if suppress_odometer:
                     fired.add(_ROOT_THRESHOLDS_K[0])
                     state_dirty = True
                 else:
@@ -780,9 +696,31 @@ def handle_pre_invocation(payload: dict, *, ws_root: str | None = None) -> dict:
                     steps.append(_make_system_step(*_root_odometer_messages(lvl, approx_k)))
 
     if steps:
-        if not _save_state(state_path, fired, saved_cp_id, cur_role, next_size, next_sig):
+        if not _save_state(
+            state_path,
+            fired,
+            saved_cp_id,
+            cur_role,
+            next_size,
+            next_sig,
+            pre_compact_anchor=pre_anchor,
+            last_pre_compact_user=last_pre_user,
+            pre_compact_swarm=pre_swarm,
+            pre_compact_digest=pre_digest,
+        ):
             return {}
         return {"injectSteps": steps}
     if state_dirty:
-        _save_state(state_path, fired, saved_cp_id, cur_role, next_size, next_sig)
+        _save_state(
+            state_path,
+            fired,
+            saved_cp_id,
+            cur_role,
+            next_size,
+            next_sig,
+            pre_compact_anchor=pre_anchor,
+            last_pre_compact_user=last_pre_user,
+            pre_compact_swarm=pre_swarm,
+            pre_compact_digest=pre_digest,
+        )
     return {}
