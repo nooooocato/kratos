@@ -11,7 +11,7 @@ description: Kratos 主理人态势路由与宿主降级约定。仅在调用任
 | 无 `kratos/PROTOCOL.md`（或换机补检） | `kratos-setup` | 先扫冲突 → **HITL-1** 定调落盘（已接入仓换机快检即退） |
 | 1–2 文件局部小修 / 零契约机械同步 | **Tiny Bypass** | 直接改码测试提交；连续救火顺手跑 `drift_radar` |
 | 近期缺陷 / 债 / 想法（暂不立项） | 记入 `kratos/BACKLOG.md` | L1 按需读、1 行 1 项表格行（`drift_radar` 计行）；`>=80%` 提醒清理，修完/升轨即删 |
-| 目标模糊 / 物理上限或实测未知 | `kratos-spike` | 先立 1 问题 + 最小裁判；结论沉淀，代码丢弃 |
+| 目标模糊 / 物理上限或实测未知 | `kratos-spike` | 先校准最小裁判，多轮先对照归因；结论沉淀，代码丢弃 |
 | 明确大任务 / 重构 / 逻辑诉求互斥 | `kratos-track` | 跑 `drift_radar` → 陌生/跨多模块按需并行 `recon`+`librarian` → **HITL-2** 签放弃清单 |
 | 推进活跃 Track | `kratos-work` | Phase 单主热跑（读宽并行/写默认单轨）；高危 `red-tester` 锁红灯；2-Fix 唤 `toolsmith`；冷验 `e2a-verifier` |
 | 瓶颈已定位的数值 / 性能 / 包体调优 | `kratos-hillclimb` | 冻结裁判 + 噪底基线 + 单变量 Keep/Revert（未定位先走 `kratos-spike`） |

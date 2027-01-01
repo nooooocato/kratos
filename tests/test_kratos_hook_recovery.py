@@ -1643,5 +1643,33 @@ class KratosHookRecoveryTests(unittest.TestCase):
             self.assertIn("[kratos-odometer]", out_od["injectSteps"][0]["systemMessage"]["systemMessage"])
             self.assertIn("260K", out_od["injectSteps"][0]["systemMessage"]["systemMessage"])
 
+    def test_recovery_includes_host_indexed_spike_clause_without_relative_hijack(self) -> None:
+        """Root recovery must re-sync active Spikes via host skills index + .work/spikes/<slug>/log.md."""
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = make_kratos_ws(root)
+            art = root / "art_spike"
+            tp = root / "spike_cp.jsonl"
+            write_jsonl(tp, [
+                {"step_index": 0, "type": "USER_INPUT", "content": "run spike"},
+                {"step_index": 1, "type": "CHECKPOINT", "content": "compacted"},
+                {"step_index": 2, "type": "PLANNER_RESPONSE", "input_tokens": 30000, "cache_read_tokens": 0},
+            ])
+            rc, out = run_hook({
+                "hookEventName": "PreInvocation",
+                "cwd": str(ws),
+                "conversationId": "spike-rec-cid",
+                "rootConversationId": "spike-rec-cid",
+                "transcriptPath": str(tp),
+                "artifactDirectoryPath": str(art),
+            })
+            self.assertEqual(rc, 0)
+            msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
+            self.assertIn("[kratos-recovery]", msg)
+            self.assertIn("; if in a Spike (`.work/spikes/<slug>/`),", msg)
+            self.assertIn("host skills index", msg)
+            self.assertIn("`log.md`", msg)
+            self.assertNotIn("kratos-spike/SKILL.md", msg)
+
 if __name__ == "__main__":
     unittest.main()

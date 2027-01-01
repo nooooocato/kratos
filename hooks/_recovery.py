@@ -660,7 +660,8 @@ def _recovery_messages(
         lead
         + "(1) re-read kratos/PROTOCOL.md (§4-§5 gates, HITL-4 no auto-archive), kratos/tracks.md, "
         "kratos/decisions/ACTIVE.md, and (if a Track is active in tracks.md) its spec.md/plan.md "
-        "([checkpoint]/[red_lock]) + active phase SKILL.md; "
+        "([checkpoint]/[red_lock]) + active phase SKILL.md; if in a Spike (`.work/spikes/<slug>/`), "
+        "re-read the `kratos-spike` skill from the host skills index plus its `log.md`; "
         "(2) run `git status -sb` and `git log -n 3 --oneline` to verify branch, dirtiness, and HEAD SHA."
     ]
     if swarm_workers or integrator_items:
