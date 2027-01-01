@@ -18,7 +18,7 @@ description: >-
 ## 2. 里程碑自治内循环
 - **并行与分档纪律**：
   - **Phase 级单主热执行（默认写码，保 MCP 与热缓存）**：过夜多轨 `/goal` 读 `<plugin_dir>/references/overnight-goal.md`。高危契约须由主控在 Phase 入口派冷 `red-tester` 落 `<red_sha>` 并单提 `plan.md` `[red_lock]`；**Phase 末交冷 `e2a-verifier` 收口**（零改验章/门禁时按 `e2a-verifier.md §3` 验章仅免重跑已覆层）。
-    - **清晰规格 / 常规 Phase**：主控（`Judge 常规`）不按 Milestone 碎拆，一次派 **1 个** `invoke_subagent`（`self`、`inherit`、`Fast 默认`；跨 `>=3` 模块用 `Fast 深度`，继承 `agy-fast` MCP）连写完整个 Phase 并原子提交，收 `<=10` 行回执，**禁二级套娃**；同错连卡 2 轮保已绿提交、仅弃脏改动，先核 `toolsmith` 再升 `Judge 常规` 接管（禁跨模型指导）。
+    - **清晰规格 / 常规 Phase**：主控（`Judge 常规`）不按 Milestone 碎拆，一次派 **1 个** `invoke_subagent`（`self`、`Workspace="inherit"`、`Fast 默认`；跨 `>=3` 模块用 `Fast 深度`，继承 `agy-fast` MCP）连写完整个 Phase 并原子提交，收 `<=10` 行回执，**禁二级套娃**；同错连卡 2 轮保已绿提交、仅弃脏改动，先核 `toolsmith` 再升 `Judge 常规` 接管（禁跨模型指导）。
     - **高耦合 / 核心 / 疑难或 `<=2` 文件小 Phase**：主控（`Judge 常规`）**直接热缓存写完**。
   - **`/swarm` 准入（读宽并行、写默认单轨）**：`/swarm` 主场为只读并行扇出（`recon`/冷审/红白）；**写码默认不启 `/swarm`**。仅同 Phase 含 `>=2` 物理隔离栈（零共享构建锁；跨栈契约先 `SKELETON_WAVE`）且人类过目分档及红锁表后（HITL-2 已签免复问；**新窗沿用 `plan.md` `## 路由约定`（不低于 `agy-models.md` 下限，禁无证据将 `Fast` 升 `Judge`）**，免 `[red_lock]` 或降级高危须确认），才读 `swarm-scheduler.md` 开 `share` 单波合流（一文件一写手、禁碰治理、合入前禁 `kill`）。同仓并行两功能用双 Worktree（`<plugin_dir>/docs/dual-branch-sop.md`）。
 - **干净上下文透传**：子代理/`/swarm` 写手不继承本 Skill 或 `rules/`，brief 须展开 `<plugin_dir>` 为绝对路径并列明 spec 锚点、文件白名单、锁测只读、快检与提交归属

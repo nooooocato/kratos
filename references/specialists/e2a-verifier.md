@@ -29,6 +29,7 @@
    - 报 `LOCKED_TEST_MODIFIED`/`ASSERTION_DROP` 仅纯追加、`spec.md` 退役删测、等价参数化去重或核准 `[TEST_DISPUTE]` 可放行，其余判 `Fail`。
    - **契约同改必停核**：累计范围同时改 `spec.md` 且触发 `LOCKED_TEST_MODIFIED`/`ASSERTION_DROP`，禁凭新 `spec.md` 自证，必出 `[CONTRACT_MUTATION]`（改前/改后与松动锁测）交 HITL-4 亲核。
    - 核无架空锁测、静默跳过、擅改 `§5` 或 `0`-caller 空壳：**实跑 `§5`（含 `PROTOCOL_GATE_UPGRADED`）须真命中业务码，新增守卫脚本须含入 `L0`/`L1` 的正/负向自测**。
+   <!-- Provisional: 机验裁决书验章免重跑条款待 >=5 条真实轨以 agy-telemetry compare 结账转正或回滚，连续 5 轨零触发即删 -->
    - **机验裁决书验章（Fail-Closed）**：仅当外置验章脚本存在且 `<track_base>..HEAD` **零改**验章/产章/路由/`§5` 门禁脚本（否则必亲跑），冷验在洁净树亲跑验章核实：**当前 `HEAD` + 洁净树/产物指纹 + 非 `partial` 全通道 + 有效 Nonce/时间窗 + 0 孤儿 + 无未豁免 `pending`**，才**仅免重跑裁决书明确覆写层**，未覆层与 `verify_scope.py`/6 轴 `git diff` 必跑（禁信摘要或手写 JSON）。
    - 涉 `L3` 亲跑或验章并核跑前后 `git status --porcelain` 洁净（允 `.work/`，未忽略脏文件判 `Fail`，退场清本次产物）。
 

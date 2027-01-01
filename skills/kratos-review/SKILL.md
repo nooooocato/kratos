@@ -50,6 +50,7 @@ description: >-
     独立提交不 `--amend`；**分档纪律**：审前自治收尾与审后 `Review Fixes`（`<=2` 轮且非安全/非并发/未改 `[red_lock]` 契约）的常规 `fixer` 默认走 `Fast 默认`（多模块复杂耦合或首轮未收敛升 `Fast 深度`），仅同错连修 2 轮未果或触及高危/契约变更才升 `Judge`。多栈并行 `fixer` 仅限经 `/swarm` `share` + `integrator merge-wave` 调度（禁共写 `inherit`）。
   - **大改防偷渡**：超原 `spec.md` 大改建议先归档再开短轨；原 `spec.md` 欠账禁正常归档（追加 Phase 切回 `kratos-work`，或 `Superseded` 结转且 `product.md` 禁写未达标能力，或签字削范围）。
     累计 `> 2` 轮或 `> 10` 文件（`verify_scope.py --review-fix` 报非阻塞 `REFLOW_REQUIRED`）时提示回流 `kratos-work` 或另开后续轨。
+  <!-- Provisional: 审前零分叉单栈小手尾增量复验条款待 >=5 条真实轨以 agy-telemetry compare 结账转正或回滚，连续 5 轨零触发即删 -->
   - **分级冷复验**：`fixer` 跑复现与局部快检；冷 `e2a-verifier` 亲跑 `verify_scope.py --repo . --base <track_base> --locks-from-plan <plan.md>`（勿带 `--review-fix`），另对首审前 `<pre_fix_HEAD>` 单跑 `--review-fix` 累计计轮（分级条件与验章细则见 `e2a-verifier.md §2–§3`）：
     - **增量复验**（审后 `Fast 深度`，首进 HITL-4 前保 `Judge 常规`）：单栈非核心小修且累计 `<=2` 轮，跑受影响栈当前 `HEAD` 门禁（禁复用旧章，免 `L4`）+ 累计 `verify_scope.py`；
     - **全量复验**（`Judge 常规`/`顶档`）：其余（含 `[真 Bug]`/E2E/跨栈/核心/契约/`[red_lock]`/裁决或门禁脚本/有状态交互/`>2` 轮）跑全栈 `L0`–`L3`（涉多组件或有状态交互补 `playtester`）。更新 `plan.md` 停 HITL-4；豁免记 `git notes`。

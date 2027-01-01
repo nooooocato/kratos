@@ -62,7 +62,7 @@
   - 收尾与审后修复守 §4.2 红绿 TDD（先实跑红灯留摘要再改码，高危契约锁 `[red_lock]`）；
     超原 `spec.md` 大改建议另开短轨，属原 `spec.md` 欠账禁正常完结归档（追加正式 Phase 或标 `Superseded` 结转）；
     审后累计 `> 2` 轮或改动 `> 10` 文件时提示回流正轨或另开后续轨。
-  - 每次修复冷验须核对累计 `<track_base>..HEAD`（防跨提交或跨压缩绕过 `[CONTRACT_MUTATION]`；审后返工预算相对审前 `HEAD` 计），刷新摘要与 `[checkpoint]` 后**停等签字**。
+  - 每次修复冷验须核对累计 `<track_base>..HEAD`（防跨提交或跨压缩绕过 `[CONTRACT_MUTATION]`；返工预算相对首审前 `HEAD` 累计计），刷新摘要与 `[checkpoint]` 后**停等签字**。
 - **过夜多轨停泊（`/goal` 无人值守）**：无人值守批跑多轨时（有插件按需加载 `overnight-goal.md`），已签轨独跑 `kratos/track/<id>` 停 `[R]` 汇入 `.work/morning-digest.md`（禁自动归档或覆写共享现状）；未签草案仅落 `.work/drafts/`；Root 高上下文不停排下轨。
 - **宿主降级口径**：有独立子代理禁主动降级；确无子代理时终局审优先提示另开冷窗，确无法另开方可同会话代跑，
   并在发生降级当步即写入 `plan.md` 及报告顶部标 `[DEGRADED: same-session review]`（同会话红测的 `[DEGRADED: same-session red tests]` 同样须当步记入 `plan.md` 并在终局报告置顶）。
