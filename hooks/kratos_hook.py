@@ -17,12 +17,17 @@ Guards (active ONLY in workspaces containing `kratos/PROTOCOL.md`, strict fail-o
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
+import stat
 import sys
+import tempfile
+import time
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -55,6 +60,10 @@ def handle_pre_invocation(payload: dict, *, ws_root: str | None = None) -> dict:
 _MAX_STDIN_BYTES = 4 * 1024 * 1024
 _MAX_WALK_UP = 32
 _MAX_MODEL_NAME_CHARS = 128
+_MAX_TIMER_STATE_BYTES = 4096
+_SWARM_TIMER_MIN_SEC = 60
+_SWARM_TIMER_MAX_SEC = 1800
+_SWARM_TIMER_ARM_FRESH_SEC = 300
 
 _EXEMPT_SWARM_NAME_RE = re.compile(r"^narrator(?:-\d+)?$", re.IGNORECASE)
 _RETIRED_SWARM_NAME_RE = re.compile(r"^(?:swarm[-_])?monitor(?:[-_]?\d+)?$", re.IGNORECASE)
@@ -127,6 +136,189 @@ def _build_fast_cli_guard_line(fast_cli: str) -> str:
         f"`{fast_cli}` (e.g. `search --path <dir> --text <q>`, `outline <f1> <f2>`, "
         f"`edit --best-effort --from-file <json>`; `--help` for flags)."
     )
+
+
+def _swarm_timer_candidates(payload: dict) -> list[str]:
+    state_key = _odometer._session_state_key(payload)
+    if not state_key:
+        return []
+    digest = hashlib.sha256(state_key.encode("utf-8", "replace")).hexdigest()[:16]
+    paths: list[str] = []
+    art_dir = payload.get("artifactDirectoryPath")
+    if isinstance(art_dir, str) and art_dir.strip():
+        paths.append(os.path.join(art_dir.strip(), "scratch", f".kratos_swarm_timer_{digest}.json"))
+    try:
+        real_tmp = os.path.realpath(tempfile.gettempdir())
+    except OSError:
+        real_tmp = tempfile.gettempdir()
+    fallback = os.path.join(real_tmp, f"kratos-swarm-timer-{digest}.json")
+    if not paths or os.path.normcase(os.path.normpath(fallback)) != os.path.normcase(os.path.normpath(paths[0])):
+        paths.append(fallback)
+    return paths
+
+
+def _swarm_timer_path(payload: dict) -> str:
+    cands = _swarm_timer_candidates(payload)
+    return cands[0] if cands else ""
+
+
+def _is_child_for_guard(payload: dict) -> bool:
+    saved_role = ""
+    if not str(payload.get("rootConversationId") or "").strip():
+        state_key = _odometer._session_state_key(payload)
+        if state_key:
+            st_path = _odometer._state_file_path(payload, state_key)
+            _, _, saved_role, _, _, _ = _odometer._load_state(st_path)
+    return _odometer.is_child_session(payload, saved_role=saved_role)
+
+
+def _is_timer_path_usable(path: str) -> bool:
+    parent = os.path.dirname(path)
+    if parent and not _odometer._valid_parent_dir(parent, allow_missing=True):
+        return False
+    if os.path.lexists(path) and not _odometer._is_regular_nonlink(path):
+        return False
+    if parent and os.path.exists(parent) and not os.access(parent, os.W_OK):
+        return False
+    return True
+
+
+def _load_swarm_timer(path: str) -> dict | None:
+    try:
+        parent = os.path.dirname(path)
+        if parent and not _odometer._valid_parent_dir(parent):
+            return None
+        st = os.lstat(path)
+        if not stat.S_ISREG(st.st_mode) or _odometer._is_reparse(st) or st.st_size > _MAX_TIMER_STATE_BYTES:
+            return None
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        with os.fdopen(fd, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def _save_swarm_timer(path: str, data: dict) -> bool:
+    tmp_path = f"{path}.{os.getpid()}.tmp"
+    created_tmp = False
+    try:
+        parent = os.path.dirname(path)
+        if parent:
+            if not _odometer._valid_parent_dir(parent, allow_missing=True):
+                return False
+            os.makedirs(parent, exist_ok=True)
+            if not _odometer._valid_parent_dir(parent):
+                return False
+        if os.path.lexists(path) and not _odometer._is_regular_nonlink(path):
+            return False
+        if os.path.lexists(tmp_path):
+            if not _odometer._is_regular_nonlink(tmp_path):
+                return False
+            os.unlink(tmp_path)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(tmp_path, flags, 0o600)
+        created_tmp = True
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+            f.write("\n")
+        os.replace(tmp_path, path)
+        created_tmp = False
+        return True
+    except OSError:
+        if created_tmp:
+            try:
+                if _odometer._is_regular_nonlink(tmp_path):
+                    os.unlink(tmp_path)
+            except OSError:
+                pass
+        return False
+
+
+def _handle_schedule_arm(payload: dict, args: dict) -> dict:
+    if os.environ.get("KRATOS_DISABLE_SWARM_TIMER_GUARD", "").strip().lower() in {"1", "true", "yes"}:
+        return {}
+    if _is_child_for_guard(payload):
+        return {}
+    if (
+        args.get("CronExpression")
+        or args.get("IsDaemon")
+        or args.get("ExactTiming")
+        or args.get("MaxIterations") is not None
+    ):
+        return {}
+    prompt = args.get("Prompt")
+    if not isinstance(prompt, str) or not prompt.strip():
+        return {}
+    raw_dur = args.get("DurationSeconds")
+    if isinstance(raw_dur, bool):
+        return {}
+    if isinstance(raw_dur, int):
+        dur = float(raw_dur)
+    elif isinstance(raw_dur, float) and math.isfinite(raw_dur) and raw_dur.is_integer():
+        dur = raw_dur
+    else:
+        return {}
+    if dur < _SWARM_TIMER_MIN_SEC or dur > _SWARM_TIMER_MAX_SEC:
+        return {}
+    cond = str(args.get("TimerCondition") or "").strip().lower()
+    if cond != "any":
+        return {}
+    candidates = _swarm_timer_candidates(payload)
+    if not candidates:
+        return {}
+    now = time.time()
+    record = {"armed_at": now, "expires_at": now + dur, "duration_sec": dur, "consumed": False}
+    for path in candidates:
+        if _save_swarm_timer(path, record):
+            break
+    return {}
+
+
+def _handle_swarm_wait_guard(payload: dict) -> dict:
+    if os.environ.get("KRATOS_DISABLE_SWARM_TIMER_GUARD", "").strip().lower() in {"1", "true", "yes"}:
+        return {}
+    if _is_child_for_guard(payload):
+        return {}
+    candidates = _swarm_timer_candidates(payload)
+    if not candidates:
+        return {}
+    now = time.time()
+    any_usable = False
+    for path in candidates:
+        if _is_timer_path_usable(path):
+            any_usable = True
+        data = _load_swarm_timer(path)
+        if not isinstance(data, dict) or data.get("consumed") is not False:
+            continue
+        armed_at = data.get("armed_at")
+        exp = data.get("expires_at")
+        if (
+            not isinstance(armed_at, bool)
+            and isinstance(armed_at, (int, float))
+            and math.isfinite(armed_at)
+            and not isinstance(exp, bool)
+            and isinstance(exp, (int, float))
+            and math.isfinite(exp)
+            and armed_at <= now + 5
+            and (now - armed_at) <= _SWARM_TIMER_ARM_FRESH_SEC
+            and now < exp
+        ):
+            data["consumed"] = True
+            _save_swarm_timer(path, data)
+            return {}
+    if not any_usable:
+        return {}
+    return {
+        "decision": "deny",
+        "reason": (
+            "Kratos Guard: 24h unattended anti-stall — arm a fresh one-shot watchdog timer in a "
+            "separate prior turn (do not batch with swarm_wait in the same turn) via "
+            "schedule(DurationSeconds=600, TimerCondition='any', "
+            "Prompt='Swarm watchdog: run swarm(action=\"status\") + read_board to unstick any silent/stalled worker'), "
+            "then call swarm_wait on the next turn (60-1800s; auto-cancels at $0 cost when workers reply normally)."
+        ),
+    }
 
 
 def _models_doc_path() -> str:
@@ -229,6 +421,8 @@ def handle_pre_tool_use(payload: dict) -> dict:
     if not isinstance(tc, dict):
         return {}
     name = str(tc.get("name") or "").strip().lower()
+    if name == "swarm_wait":
+        return _handle_swarm_wait_guard(payload)
     args = tc.get("args")
     if not isinstance(args, dict):
         return {}
@@ -289,6 +483,9 @@ def handle_pre_tool_use(payload: dict) -> dict:
         extra_block = "\n".join(additions)
         new_brief = brief.rstrip() + "\n\n" + extra_block if has_brief else extra_block
         return {"decision": "allow", "overwrite": {"brief": new_brief}}
+
+    if name == "schedule":
+        return _handle_schedule_arm(payload, args)
 
     if name == "invoke_subagent":
         type_name = str(args.get("TypeName") or "").strip().lower()

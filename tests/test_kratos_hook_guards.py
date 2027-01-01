@@ -694,6 +694,114 @@ class KratosHookGuardTests(unittest.TestCase):
                 self.assertIn("[Kratos Star]", out_fork["overwrite"]["brief"])
                 self.assertIn("[Kratos Stop-Loss]", out_fork["overwrite"]["brief"])
 
+    def test_swarm_wait_mechanical_watchdog_timer_guard(self) -> None:
+        mod = load_hook_module("kratos_hook_timer_mod")
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            ws = make_kratos_ws(root)
+            art = root / "art"
+            base = {
+                "hookEventName": "PreToolUse",
+                "cwd": str(ws),
+                "conversationId": "coord-24h-cid",
+                "rootConversationId": "coord-24h-cid",
+                "artifactDirectoryPath": str(art),
+            }
+
+            # 1. swarm_wait without armed one-shot timer is DENIED (including omitted/null args P2)
+            for sw_tc in (
+                {"name": "swarm_wait", "args": {"since": 0}},
+                {"name": "swarm_wait", "args": None},
+                {"name": "swarm_wait"},
+            ):
+                out_no_timer = mod.dispatch({**base, "toolCall": sw_tc})
+                self.assertEqual(out_no_timer.get("decision"), "deny", sw_tc)
+                self.assertIn("schedule(", out_no_timer.get("reason", ""), sw_tc)
+
+            # 2. Invalid timers (cron, daemon, ExactTiming, MaxIterations, empty Prompt, float 600.5, bad condition/dur) NEVER arm swarm_wait
+            for bad_sched in (
+                {"CronExpression": "*/5 * * * *", "Prompt": "poll"},
+                {"DurationSeconds": 600, "TimerCondition": "any", "IsDaemon": True, "Prompt": "bad"},
+                {"DurationSeconds": 600, "TimerCondition": "any", "ExactTiming": True, "Prompt": "cron-only"},
+                {"DurationSeconds": 600, "TimerCondition": "any", "MaxIterations": 1, "Prompt": "cron-only"},
+                {"DurationSeconds": 600, "TimerCondition": "any", "Prompt": ""},
+                {"DurationSeconds": 600, "TimerCondition": "any", "Prompt": "   "},
+                {"DurationSeconds": 600, "TimerCondition": "any"},
+                {"DurationSeconds": 600.5, "TimerCondition": "any", "Prompt": "non-int float"},
+                {"DurationSeconds": "600", "TimerCondition": "any", "Prompt": "str dur"},
+                {"DurationSeconds": 600, "TimerCondition": "never", "Prompt": "no cancel"},
+                {"DurationSeconds": 600, "Prompt": "missing condition"},
+                {"DurationSeconds": 30, "TimerCondition": "any", "Prompt": "too short"},
+                {"DurationSeconds": 3600, "TimerCondition": "any", "Prompt": "too long"},
+                {"DurationSeconds": True, "TimerCondition": "any", "Prompt": "bool"},
+            ):
+                self.assertEqual(mod.dispatch({**base, "toolCall": {"name": "schedule", "args": bad_sched}}), {}, bad_sched)
+                out_still = mod.dispatch({**base, "toolCall": {"name": "swarm_wait", "args": {"since": 0}}})
+                self.assertEqual(out_still.get("decision"), "deny", bad_sched)
+
+            # 3. Valid one-shot schedule(600s, TimerCondition="any") arms EXACTLY ONE swarm_wait
+            self.assertEqual(
+                mod.dispatch({
+                    **base,
+                    "toolCall": {
+                        "name": "schedule",
+                        "args": {"DurationSeconds": 600, "TimerCondition": "any", "Prompt": "watchdog"},
+                    },
+                }),
+                {},
+            )
+            self.assertEqual(mod.dispatch({**base, "toolCall": {"name": "swarm_wait", "args": {"since": 1}}}), {})
+            # Second swarm_wait after consumption MUST re-arm (since TimerCondition="any" cancelled prior timer)
+            out_second = mod.dispatch({**base, "toolCall": {"name": "swarm_wait", "args": {"since": 2}}})
+            self.assertEqual(out_second.get("decision"), "deny")
+
+            # 4. Expired timer OR stale armed_at (>300s old) MUST NOT allow swarm_wait
+            for mutate in (
+                lambda d: d.update({"expires_at": time.time() - 5}),
+                lambda d: d.update({"armed_at": time.time() - 400, "expires_at": time.time() + 1000}),
+            ):
+                self.assertEqual(
+                    mod.dispatch({
+                        **base,
+                        "toolCall": {
+                            "name": "schedule",
+                            "args": {"DurationSeconds": 600, "TimerCondition": "any", "Prompt": "watchdog"},
+                        },
+                    }),
+                    {},
+                )
+                timer_file = Path(mod._swarm_timer_path(base))
+                stale = json.loads(timer_file.read_text(encoding="utf-8"))
+                mutate(stale)
+                timer_file.write_text(json.dumps(stale), encoding="utf-8")
+                self.assertEqual(mod.dispatch({**base, "toolCall": {"name": "swarm_wait", "args": {"since": 3}}}).get("decision"), "deny")
+
+            # 5. Child sessions (explicit rootConversationId OR latched saved_role="child" without rootConversationId),
+            #    missing session key, unwritable storage fail-open (P0), and opt-out env var pass cleanly
+            child_payload = {**base, "conversationId": "worker-cid", "toolCall": {"name": "swarm_wait", "args": {"since": 0}}}
+            self.assertEqual(mod.dispatch(child_payload), {})
+            # P1: Post-compaction child without rootConversationId uses latched saved_role="child"
+            latched_child = {
+                "hookEventName": "PreToolUse",
+                "cwd": str(ws),
+                "conversationId": "latched-child-cid",
+                "artifactDirectoryPath": str(art),
+                "toolCall": {"name": "swarm_wait", "args": {"since": 0}},
+            }
+            st_key = mod._odometer._session_state_key(latched_child)
+            st_path = mod._odometer._state_file_path(latched_child, st_key)
+            mod._odometer._save_state(st_path, set(), "cp1", "child", 0, "")
+            self.assertEqual(mod.dispatch(latched_child), {})
+            # P0: Unusable storage (both primary & fallback unusable) fails OPEN instead of permanently bricking
+            with mock.patch.object(mod, "_is_timer_path_usable", return_value=False), mock.patch.object(
+                mod, "_load_swarm_timer", return_value=None
+            ):
+                self.assertEqual(mod.dispatch({**base, "toolCall": {"name": "swarm_wait", "args": {"since": 4}}}), {})
+            no_key = {"hookEventName": "PreToolUse", "cwd": str(ws), "toolCall": {"name": "swarm_wait", "args": {"since": 0}}}
+            self.assertEqual(mod.dispatch(no_key), {})
+            with mock.patch.dict(os.environ, {"KRATOS_DISABLE_SWARM_TIMER_GUARD": "1"}, clear=False):
+                self.assertEqual(mod.dispatch({**base, "toolCall": {"name": "swarm_wait", "args": {"since": 0}}}), {})
+
     def test_agy_models_ssot_matches_blocked_model_regex(self) -> None:
         mod = load_hook_module("kratos_hook_ssot_mod")
         models_md = (REPO_ROOT / "references" / "agy-models.md").read_text(encoding="utf-8")
