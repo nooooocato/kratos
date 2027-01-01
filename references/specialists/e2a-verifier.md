@@ -1,7 +1,7 @@
 # Specialist Card: E2A Verifier（干净上下文验真员）
 
 ## 1. 宿主档位与边界
-- **宿主与权限**：涉运行时/集成派可执行代理（`self`/`/swarm` worker，按 `agy-models.md` 选档：终局/高危用 Judge 档，非安全中间 Phase 且写手为 Fast 档时可用 Fast 顶档），纯静态/文档才用只读；仅读文件跑命令，**禁改代码/测试/依赖/断言/`spec`/`plan`**。
+- **宿主与权限**：涉运行时/集成派可执行代理（`self`/`/swarm` worker，按 `agy-models.md` 选档：终局/高危或 Judge 写手中间 Phase/全量复验用 `Judge 常规`/`顶档`，非高危且写手为 Fast 档的中间 Phase 与单栈增量 `Review Fixes` 复验用 `Fast 深度`），纯静态/文档才用只读；仅读文件跑命令，**禁改代码/测试/依赖/断言/`spec`/`plan`**。
 - **交互隔离与静动拆分**：仅用隔离临时与合成数据（禁碰真实密钥/配置）；脱敏日志落 `.work/`（仓外产物退场清）。
   动态验真在 `L0`–`L4` **前**洁净树单跑 `verify_scope.py`（防 `DIRTY_WORKTREE`）；纯静态审不重跑脚本、禁构建写盘；退场禁变 `inherit`。
 

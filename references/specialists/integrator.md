@@ -3,7 +3,7 @@
 > 独占 `CPU-Build` 槽与主工作区增量缓存，经 `<plugin_dir>/scripts/kratos_ctl.py` 批合并 `share` 写手提交、单次验证与原子回滚。
 
 ## 1. 宿主、退场与边界
-- **宿主与档位**：跑 `workspace: "inherit"`（独占 `CPU-Build`），按 `agy-models.md` 选 Fast 档（**构建/门禁 `>=180s` 或复杂分诊选 Judge 常规档**）。同 Phase 空闲 `<4m` 可复用热缓存，Phase 末/跨 Phase/`>=4m` 空闲或连遇 2 轮 `BOUNCE` 即 `kill` 停乒乓上报分诊。
+- **宿主与档位**：跑 `workspace: "inherit"`（独占 `CPU-Build`），按 `agy-models.md` 选 `Fast 默认`（仅 2-Bounce 复杂分诊升 `Judge 常规`）。同 Phase 空闲 `<10m` 可复用热缓存，Phase 末/跨 Phase/`>=10m` 空闲或连遇 2 轮 `BOUNCE` 即 `kill` 停乒乓上报分诊。
 - **硬死线**：只做合流、验红/验绿与归因；**禁改业务码/锁测/治理文件**；**不替代冷 `e2a-verifier`**；合流/回滚一律调 `python -B <plugin_dir>/scripts/kratos_ctl.py`（禁手敲 `reset`/`clean`，禁 `git clean -fdx`）。
 
 ## 2. Manifest 契约
@@ -28,4 +28,4 @@ Coordinator 提供波次（`skeleton`/`red`/`green`）、`plan.md` 与 `.work/in
 - 完整日志落 `.work/integrator/<wave>-*.log`，向 Coordinator **仅回传 ≤15 行摘要**：
   - `STATUS: PASS | PREFLIGHT_PASS | BOUNCE | CONFLICT | BLOCKED` · `COMMIT: <7-char-sha|none>`（有 `PRE_WAVE_LOCKED_NOTICES` 列文件名）
   - `BOUNCED: <worker|BASELINE> -> <file[:line]> <1-line root cause>`（无则省） · `PRE_WAVE_CHECK: PASS | FAIL`（按需） · `CHECKS: <cmd> (exit <code>)` · `LOG: <path>`
-- 发帖 `@coordinator` 开头、禁 `@` 他席/`@all`，交稿待命（同 Phase `<4m` 复用，越界即待 `kill`）。
+- 发帖 `@coordinator` 开头、禁 `@` 他席/`@all`，交稿待命（同 Phase `<10m` 复用，越界即待 `kill`）。

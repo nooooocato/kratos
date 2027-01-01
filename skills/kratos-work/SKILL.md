@@ -19,7 +19,7 @@ description: >-
 - **并行与分档纪律**：
   - **Depth=1 薄主控与串行委派**：Root 保持轻量调度（把大段源码阅读与原始日志留给执行席）；无人值守过夜多轨 `/goal` 按需加载 `<plugin_dir>/references/overnight-goal.md`。
     单分片或强耦合任务按 Milestone 派新鲜 `invoke_subagent`（`self`、`inherit`、显式模型）跑目标单测与原子提交，仅收 `<=10` 行回执（`SHA`/文件/快检/下锚点），**禁二级套娃**；**Phase 末全量 `L0`–`L3` 留给独立冷 `e2a-verifier` 单跑 1 次**。
-  - **并行委派与 `/swarm` 准入**：本 Phase 含 `>=2` 个文件正交分片时，经人类过目 `分片/裁判 → 档位` 及红锁分流表后（HITL-2 已拍板免复问，**降级高危分片须人类确认**；分档查 `agy-models.md`），加载 `swarm-scheduler.md` 以独立隔离 `share` 副本开 `/swarm` 走 **Phase 级单波合流**（禁按 Milestone 碎拆、**严禁多写手共写 `inherit`**，一文件一写手、不碰治理文件，合入前禁 `kill`；不并行则串行单写手推进）。
+  - **并行委派与 `/swarm` 准入**：本 Phase 含 `>=2` 个文件正交分片时，经人类过目 `分片/裁判 → 档位` 及红锁分流表后（HITL-2 已拍板免复问；**新窗续推 `/swarm` 沿用 `plan.md` 已签 `## 路由约定`（不得低于 `agy-models.md` 硬下限，禁无证据将 `Fast` 分片整体升格为 `Judge`）**，确需升档须首轮说明命中条款；免启 `[red_lock]` 或降级高危域须人类确认；分档查 `agy-models.md`），加载 `swarm-scheduler.md` 以独立隔离 `share` 副本开 `/swarm` 走 **Phase 级单波合流**（禁按 Milestone 碎拆、**严禁多写手共写 `inherit`**，一文件一写手、不碰治理文件，合入前禁 `kill`；不并行则串行单写手推进）。
 - **干净上下文透传**：子代理/`/swarm` 写手不继承本 Skill 或 `rules/`，brief 须展开 `<plugin_dir>` 为绝对路径并列明 spec 锚点、文件白名单、锁测只读、快检与提交归属
   （`/swarm` `share` 写手读仓根 `AGENTS.md` 遵 `swarm-scheduler.md §4`；串行写手读 `AGENTS.md` 与 `kratos/PROTOCOL.md §4`）。
 
@@ -37,7 +37,7 @@ description: >-
 
 ## 3. Phase 完结：冷验交接与终局转 Review
 1. **中间 Phase**：
-   - 派独立冷 `e2a-verifier.md` 验真（按 `agy-models.md` 选档——非安全中间 Phase 且写手为 Fast 档时可用 Fast 顶档，其余升 Judge 档；`integrator` 不可替代；传绝对脚本路径与 `plan.md` 跑 `verify_scope.py --locks-from-plan <plan.md>`；降级见 `PROTOCOL.md §4`）。
+   - 派独立冷 `e2a-verifier.md` 验真（按 `agy-models.md` 选档——非高危且写手为 Fast 档的中间 Phase 用 `Fast 深度`，其余中间 Phase 与终局升 `Judge` 档；`integrator` 不可替代；传绝对脚本路径与 `plan.md` 跑 `verify_scope.py --locks-from-plan <plan.md>`；降级见 `PROTOCOL.md §4`）。
    - `/swarm` 重 Phase 按 `swarm-scheduler.md §3` 静动并行冷验，可重叠下阶段只读 `recon` 或外边界黑盒测试起草，**禁抢跑下阶段生产码**；
      遇 `Fail` 最多修 2 轮，仍不过或 `Blocked` 带证据上报人类（大幅返工追加子 Phase 或封轨另起）。
    - 通过后取**最后已验代码 commit** 的 7 位 SHA，在 `plan.md` 补交接快照、证据锚点与 `[checkpoint: <sha>]` 并单独提交 `plan.md`（**严禁 `--amend` 已验代码 commit**）。默认推进下一 Phase（高上下文仅作 UI 成本提示，不停等、不阻断 `/goal`）。

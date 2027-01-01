@@ -11,7 +11,7 @@
 | **`GPU-Env`** | `playtester`/`toolsmith`（端口/渲染）/CDP/真机 E2E | **硬 1 槽互斥** | 独占显存/端口/隔离目录；与 `CPU-Build` 共享产物/端口时串行；退场清后台进程 |
 
 - **洁净交接与退场**：唤 `integrator`/`e2a-verifier` 前保 `inherit` 洁净；运行期不同时扫写 `inherit`。
-  同 Phase 活跃席位（含 `integrator`）空闲 `<4m` 可跨子波复用热缓存；**Phase 末、跨 Phase、空闲 `>=4m` 或 2-Bounce 停乒乓后全员 `kill`**（防跨阶段膨胀）；合入或持久化 `refs/kratos/staged/<phase>-<slug>` 前禁 `kill`。
+  同 Phase 活跃席位（含 `integrator`）空闲 `<10m` 可跨子波复用热缓存；**Phase 末、跨 Phase、空闲 `>=10m` 或 2-Bounce 停乒乓后全员 `kill`**（防跨阶段膨胀）；合入或持久化 `refs/kratos/staged/<phase>-<slug>` 前禁 `kill`。
 
 ## 2. 两层测试放飞与按风险混合红绿波
 - **外环（可选，Track 级黑盒放飞）**：公开协议冻结后可提前起草零耦合黑盒测试与 Golden Fixtures；**禁提前合入活跃目录或打 `skip/ignore`**，持久化隔离 ref 后 `kill`，待 `RED_WAVE` 一并锁入。
