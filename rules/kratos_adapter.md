@@ -13,7 +13,7 @@ description: Kratos 主理人态势路由与宿主降级约定。仅在调用任
 | 近期缺陷 / 债 / 想法（暂不立项） | 记入 `kratos/BACKLOG.md` | L1 按需读、1 行 1 项表格行（`drift_radar` 计行）；`>=80%` 提醒清理，修完/升轨即删 |
 | 目标模糊 / 物理上限或实测未知 | `kratos-spike` | 先立 1 问题 + 最小裁判；结论沉淀，代码丢弃 |
 | 明确大任务 / 重构 / 逻辑诉求互斥 | `kratos-track` | 跑 `drift_radar` → 陌生/跨多模块按需并行 `recon`+`librarian` → **HITL-2** 签放弃清单 |
-| 推进活跃 Track | `kratos-work` | 高危 `red-tester` 锁红灯；`/swarm` 按 `swarm-scheduler.md` 单轨合流；2-Fix 唤 `toolsmith`；冷验 `e2a-verifier` |
+| 推进活跃 Track | `kratos-work` | Phase 单主热跑（读宽并行/写默认单轨）；高危 `red-tester` 锁红灯；2-Fix 唤 `toolsmith`；冷验 `e2a-verifier` |
 | 瓶颈已定位的数值 / 性能 / 包体调优 | `kratos-hillclimb` | 冻结裁判 + 噪底基线 + 单变量 Keep/Revert（未定位先走 `kratos-spike`） |
 | Final Phase 完工 / 独立审 / 归档 / 回滚 | `kratos-review` | 全轨冷 6 轴审（无活跃轨默认只读、不走归档）+ 涉交互黑盒试吃 → **HITL-4** 硬停签字 → 放行归档 |
 | 重大分叉或长周期稳态审计 *(仅点名)* | `kratos-council` | 先探活/查模型并确认议题、通道与配表（默认直开硬锁纯 Gemini），只读盲评 + 放弃清单，定案即落盘 |

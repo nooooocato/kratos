@@ -50,7 +50,7 @@
 
 ### 4.4 提交、阶段冷验与终局停等
 - **原子提交与交接**：Milestone 代码与 `plan.md` 合一提交（并行写手禁碰治理文件，合流后由主线独立提交 `plan.md`）。
-  每 Phase 末由独立冷上下文验真，通过后在 `plan.md` 补交接快照、持久证据锚点（`HEAD` SHA、可重跑命令/退出码与 1 行摘要）与 `[checkpoint: <7-char-sha>]`
+  每 Phase 末由独立冷上下文验真（仓内有外置验章脚本且本轨零改动验章/门禁脚本时，洁净树亲跑验章核实 `HEAD`/指纹/非 `partial`/0 孤儿/无未豁免 `pending` 仅免重跑已覆层），通过后在 `plan.md` 补交接快照、证据锚点（`HEAD` SHA、命令/退出码与 1 行摘要）与 `[checkpoint: <7-char-sha>]`
   并单独提交 `plan.md`（**不 `--amend` 已验代码 commit**）。
 - **终局审查与前置手测**：中间 Phase 自动推进；Final Phase 门禁全绿后切入全轨 `<track_base>..HEAD` 冷 6 轴审
   （契约与放弃清单 / Zero Bonsai / 边界与结构 / 正确并发与安全 / 品味 / 外部裁判反作弊），停等人类签字。

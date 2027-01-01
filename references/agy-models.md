@@ -21,12 +21,12 @@
   - **两项豁免**：`swarm(fork)` 豁免缺省 `model` 保 KV 缓存；`invoke_subagent(TypeName="browser")` 豁免 `Model="flash"`（仅限普通网页浏览，**严禁用 `browser` 替代 Judge 档 `playtester.md`**）。
   - 日常一律在 **Gemini** 内显式选档，未经点名不动 Claude；开 `/swarm` 须经同意并亮明 `分片/裁判 → 档位` 及红锁分流。
 - **1. Fast 档（Fast 默认：`Gemini Helium (High)`；Fast 深度：`Gemini Helium (XHigh)`，按需不默认）**：
-  - **`Fast 默认`（`High`）**：`recon`/仓内只读查证、**全部 `integrator`**（仅 2-Bounce 复杂分诊升 `Judge 常规`）、清晰规格正交写手、单模块 `skeleton`、常规与审后 `Review Fixes` `fixer`、既有套路 E2E、**非高危清晰 `spec` 常规 `red-tester`**（高危域见下 `Judge 常规`）。
-  - **`Fast 深度`（`XHigh`，按需）**：跨 `>=3` 模块复杂耦合写手、多模块 `skeleton`、首轮未收敛疑难 `fixer`、**非高危且写手为 Fast 档的中间 Phase `e2a-verifier`**、单栈增量 `Review Fixes` 冷复验。
-  - **复用与升档**：同 Phase 空闲 `<10m` 均可复用热缓存；仅连卡 2 轮未收敛或触及高危/模糊规格时再升 `Judge 常规`（写手升 Judge 时该 Phase 冷验同步升 `Judge 常规`）。
+  - **`Fast 默认`（`High`）**：**常规清晰规格整 Phase 单写手（`invoke_subagent(self)` 继承 `agy-fast` MCP）**、`recon`、**全部 `integrator`**（2-Bounce 复杂分诊升 `Judge 常规`）、正交写手、单模块 `skeleton`、常规 `Review Fixes` `fixer`、套路 E2E、**非高危清晰 `spec` `red-tester`**。
+  - **`Fast 深度`（`XHigh`，按需）**：跨 `>=3` 模块清晰规格整 Phase 单写手、多模块 `skeleton`、首轮未收敛 `fixer`、**非高危且 Fast 写手中间 Phase `e2a-verifier`**、审后单栈增量 `Review Fixes` 冷复验。
+  - **复用与升档**：同 Phase 空闲 `<10m` 可复用热缓存；连卡 2 轮或触高危/模糊规格时保留已绿提交、仅弃脏改动（先核 `toolsmith`）再升 `Judge 常规`（禁跨模型指导；写手升 Judge 时冷验同步升 `Judge 常规`）。
 - **2. Judge 档（Judge 常规：`Gemini Neon (High)`；Judge 顶档：`Gemini Neon (XHigh)`）**：
-  - **`Judge 常规`（`Neon High`）**：Coordinator 主控、高危域（**安全/权限/沙箱/并发/复杂状态机/高危交互/不可逆数据/公开契约**）`red-tester`、核心并发/安全/未定细则写手、`toolsmith`、`playtester`（高危视觉/状态争议才升顶档）、**高危或 Judge 写手中间 Phase `e2a-verifier`、全量 `Review Fixes` 冷复验与全部 Final 6 轴冷审（保留与 Fast 写手的跨模型异构防盲区）**。
-  - **`Judge 顶档`（`Neon XHigh`，高危安全/并发可配 `Gemini Carbon (High)`）**：仅限涉**高危安全/权限/沙箱、核心并发/竞态、不可逆数据或公开协议契约**的 Final 6 轴冷审、议会 `red-team`，或被审写手本身跑 `Judge 顶档` / `Review Fixes` 累计 `>2` 轮时；**严禁用于 `red-tester` 大测套生成或常规 `coder`/`fixer`**（易 `>300s` 超时且成本 `4–5×`）。
+  - **`Judge 常规`（`Neon High`）**：主对话与 Coordinator（高耦合/核心架构/小 Phase 可热缓存直接写完）、高危域（**安全/权限/沙箱/并发/复杂状态机/高危交互/不可逆数据/公开契约**）`red-tester`、核心并发/安全/未定细则写手、`toolsmith`、`playtester`（高危视觉/状态争议才升顶档）、**高危或 Judge 写手中间 Phase `e2a-verifier`、全量 `Review Fixes` 冷复验与全部 Final 6 轴冷审（保留与 Fast 写手的跨模型异构防盲区）**。
+  - **`Judge 顶档`（`Neon XHigh`，高危安全/并发可配 `Gemini Carbon (High)`）**：仅限涉**高危安全/权限/沙箱、核心并发/竞态、不可逆数据或公开协议契约**的 Final 6 轴冷审、议会 `red-team`，或被审写手本身跑 `Judge 顶档` / `Review Fixes` 累计 `>2` 轮 / `Judge 常规` 死胡同升级接管时；**严禁作为常规主控、`red-tester` 大测套生成或常规 `coder`/`fixer`**（慢且成本 `4–5×`）。
 - **3. Special 白名单（`Gemini Carbon` 仅限以下，表外不用）**：
   - 外源/文献 `librarian` 与外源 R0 用 **`Gemini Carbon (Medium)`**（纯仓内 `librarian` 可选 `Gemini Neon (Medium)`/`High`）；高危安全/并发冷审与议会 `red-team` 用 **`Gemini Carbon (High)`**。
 

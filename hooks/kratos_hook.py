@@ -57,6 +57,7 @@ _MAX_WALK_UP = 32
 _MAX_MODEL_NAME_CHARS = 128
 
 _EXEMPT_SWARM_NAME_RE = re.compile(r"^narrator(?:-\d+)?$", re.IGNORECASE)
+_RETIRED_SWARM_NAME_RE = re.compile(r"^(?:swarm[-_])?monitor(?:[-_]?\d+)?$", re.IGNORECASE)
 _BLOCKED_MODEL_RE = re.compile(
     r"^(?:[\s\S]*?(?<![A-Za-z])(?:hydrogen|orchestrator)(?![A-Za-z])|"
     r"(?=[\s\S]*?(?<![A-Za-z])(?:neon|helium|carbon|sonnet|opus)(?![A-Za-z]))"
@@ -241,6 +242,16 @@ def handle_pre_tool_use(payload: dict) -> dict:
             return {}
         worker_name = str(args.get("name") or "").strip()
         is_narrator = bool(worker_name and _EXEMPT_SWARM_NAME_RE.match(worker_name))
+        if action == "add" and worker_name and _RETIRED_SWARM_NAME_RE.match(worker_name):
+            return {
+                "decision": "deny",
+                "reason": (
+                    f"Kratos Guard: swarm worker `{worker_name}` is retired "
+                    "(overrides built-in swarm_monitor; burns redundant quota). "
+                    "Do not spawn monitor; use NotificationTimeoutSeconds or one-shot "
+                    "schedule(TimerCondition='any') if needed and continue without monitor."
+                ),
+            }
         if action == "model":
             deny = _check_explicit_model(
                 args.get("model"), tool_label='swarm(action="model")', allow_missing=False

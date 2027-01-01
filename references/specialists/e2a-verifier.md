@@ -8,10 +8,10 @@
 ## 2. 输入（零作者辩解）与亲自扫域
 - **阶段验真**：`spec`/`plan`、`git diff <prev_checkpoint_or_pre_fix_HEAD>..HEAD`、`§5` 与命中知识卡/SOP。
 - **`Review Fixes` 分级复验**：附 `product`/`tech-stack` 与未结清单，核无漏修、含回归断言与红灯摘要/高危 `[red_lock]`、无越界改分叉/UB：
-  - **增量复验**：仅限审后单栈非核心小修（或单组件纯视觉/样式/文案微调且零状态/API/交互流变更）且累计 `<=2` 轮——即便直接重进 HITL-4 也仅跑受影响栈门禁（免 `L4`、免全栈重跑）；
-  - **全量复验**：其余修复（含首次进 HITL-4 前的自治收尾、累计跨栈、触核心/安全/并发/契约/`[red_lock]`/多组件或有状态交互、或 `>2` 轮）重进 HITL-4 前亲跑 1 次全栈 `L0`–`L3`；涉用户可见多组件 UI/Web 或有状态交互变更核 `playtester` 闭环。
+  - **增量复验**：单栈非核心小修（零状态/API/交互流变更的单组件微调，或审前零分叉单栈小手尾，前置全栈 `L0`–`L3` 已绿）且累计 `<=2` 轮——跑受影响栈当前 `HEAD` 门禁（禁复用旧章，单栈仓免 `L4`）+ 累计 `verify_scope.py`（首进 HITL-4 前保 `Judge` 异构）；
+  - **全量复验**：其余（跨栈、`[真 Bug]`/E2E、核心/安全/并发/契约/`[red_lock]`/裁决或门禁脚本/多组件或有状态交互、无前置绿证或 `>2` 轮）跑全栈 `L0`–`L3`（零改裁决/门禁脚本时按 §3 验章免重跑已覆层）；涉多组件或有状态交互核 `playtester`。
 - **终局 6 轴冷审**：全轨 `<track_base>..HEAD`（建轨父提交，首提交空树 SHA）、`product`/`product-ambitions`/`tech-stack`、主线 `drift_radar`/`L4` 输出与 `kratos-review §1` 六轴全文。
-- **亲自扫域**：核 `git notes` 并亲跑（无活跃轨省 `--locks-from-plan`；**累计契约与锁测永远对 `<track_base>` 扫域且不带 `--review-fix`**；`Review Fixes` 返工预算另对报告所记审前 `<pre_fix_HEAD>` 单跑 `--review-fix` 读非阻塞 `REFLOW_REQUIRED`）：
+- **亲自扫域**：核 `git notes` 并亲跑（无活跃轨省 `--locks-from-plan`；**累计契约与锁测永远对 `<track_base>` 扫域且不带 `--review-fix`**；`Review Fixes` 返工预算另对首审前 `<pre_fix_HEAD>` 单跑 `--review-fix` 读非阻塞 `REFLOW_REQUIRED`）：
   `python -B <plugin_dir>/scripts/verify_scope.py --repo . --base <track_base> --locks-from-plan <plan.md>`（`Review Fixes` 另跑 `--base <pre_fix_HEAD> --review-fix`）
   - 禁轻信热会话预跑；按栈补 `--test-glob`/`--interactive`/`--guard`/`--assert`（字面匹配，正则加 `re:`；含 `#[cfg(test)]` 纳 `--test-glob`）。
   - `FACTS_ONLY` 不算已审通过（纯实现波无测试文件改动时，核 `--guard` 无误且 `Locked tests audited: intact` 即满足扫域）；`exit 2 = ATTENTION` 为红旗非崩溃；无脚本直核 `git diff`。
@@ -29,7 +29,8 @@
    - 报 `LOCKED_TEST_MODIFIED`/`ASSERTION_DROP` 仅纯追加、`spec.md` 退役删测、等价参数化去重或核准 `[TEST_DISPUTE]` 可放行，其余判 `Fail`。
    - **契约同改必停核**：累计范围同时改 `spec.md` 且触发 `LOCKED_TEST_MODIFIED`/`ASSERTION_DROP`，禁凭新 `spec.md` 自证，必出 `[CONTRACT_MUTATION]`（改前/改后与松动锁测）交 HITL-4 亲核。
    - 核无架空锁测、静默跳过、擅改 `§5` 或 `0`-caller 空壳：**实跑 `§5`（含 `PROTOCOL_GATE_UPGRADED`）须真命中业务码，新增守卫脚本须含入 `L0`/`L1` 的正/负向自测**。
-   - 涉 `L3` 亲跑并核跑前跑后 `git status --porcelain` 洁净（允许 `.work/`，产生未忽略脏文件判 `Fail`，退场仅清本次未跟踪产物）。
+   - **机验裁决书验章（Fail-Closed）**：仅当外置验章脚本存在且 `<track_base>..HEAD` **零改**验章/产章/路由/`§5` 门禁脚本（否则必亲跑），冷验在洁净树亲跑验章核实：**当前 `HEAD` + 洁净树/产物指纹 + 非 `partial` 全通道 + 有效 Nonce/时间窗 + 0 孤儿 + 无未豁免 `pending`**，才**仅免重跑裁决书明确覆写层**，未覆层与 `verify_scope.py`/6 轴 `git diff` 必跑（禁信摘要或手写 JSON）。
+   - 涉 `L3` 亲跑或验章并核跑前后 `git status --porcelain` 洁净（允 `.work/`，未忽略脏文件判 `Fail`，退场清本次产物）。
 
 ## 4. 交付
 - **结论**：`Pass` / `Fail`（未豁免缺陷/手尾、未决分叉或 `[CONTRACT_MUTATION]`，附反例） / `Blocked`（不可跑或命中 `§5`）；同会话降级置顶 `[DEGRADED: same-session review]`。

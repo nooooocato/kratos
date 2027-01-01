@@ -1,7 +1,7 @@
 # Swarm Heterogeneous Scheduler（异构并发与单轨合流调度规范）
 
-> 仅当本 Phase 含 `>=2` 个文件正交分片并启用 `/swarm` 时加载；强耦合或共改同文件走串行委派，不硬拆。
-> **物理法则**：云端 LLM 写/审宽并发，本地构建/全量测/E2E 单轨互斥；Coordinator 保持轻量调度，把大片业务码与原始日志留给执行席。
+> **`/swarm` 主场为只读并行扇出**（`recon`/冷审/红白）；**写码默认不启 `/swarm`**，仅跨 `>=2` 物理隔离栈（零共享构建锁）获确认时走单波合流。
+> **物理法则**：只读/写审宽并发，本地构建/全量测/E2E 单轨互斥；Coordinator 保持薄主控，大片代码与原始日志留执行席。
 
 ## 1. 三类资源槽与工作区隔离
 | 资源槽 | 典型角色 | 并发度 | 工作区与硬边界 |
@@ -37,7 +37,7 @@
 ## 4. Coordinator 止损与派工透传
 - **薄主控与止损**：多栈大需求优先按栈拆小轨；保持薄主控委托重活，支持单窗连推大轨或过夜多轨 `/goal`（按需加载 `overnight-goal.md`）。
   Root 高上下文仅作人类成本提示、**不因水位停排在途波次或 `/goal`**（触及宿主自动压缩时靠钩子冷恢复按盘面锚点续跑；归档完可在交互态顺手提示可选换窗）。
-  单 worker 同错连卡 2 轮即停报 `BLOCKED`；**长命令（`>120s`）必设 `NotificationTimeoutSeconds`**（`/goal` 无人值守 `/swarm` 可挂 `600–900s` + `TimerCondition="any"` 一次性 `schedule`，禁周期 cron）。`integrator` 不替代冷 `e2a-verifier`。
+  单 worker 同错连卡 2 轮即停报 `BLOCKED`；**禁建 `monitor` 席位**（已由 `kratos_hook` 硬拦截，长命令 `>120s` 设 `NotificationTimeoutSeconds`，`/goal` 无人值守挂 `600–900s` + `TimerCondition="any"` 一次性 `schedule`，禁周期 cron）。`integrator` 不替代冷 `e2a-verifier`。
 - **派工透传**（`mentions_only=true`、星型拓扑、2-Fix 止损与本机 `agy-fast --cli` 由 `kratos_hook` 自动兜底）：
   - 全体 worker：展开 `<plugin_dir>` 绝对路径；明确交工边界与待命游标（`since` 传消费批最大 `seq`，禁传自身发帖 `seq`）。
   - `share` 写手追加：先读仓根 `AGENTS.md`；独占文件白名单与锁测只读（禁碰注册表与治理）；交卷跑无锁快检，回传不可变 SHA + 清单。

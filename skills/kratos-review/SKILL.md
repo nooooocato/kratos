@@ -46,13 +46,13 @@ description: >-
     并**立刻停等**——须人类审阅本最新报告后另轮放行（预授权无效），此前禁归档或清 `.work/`。
   - **过夜多轨 `/goal` 停泊**：无人值守批跑按 `<plugin_dir>/references/overnight-goal.md` 在独立分支提交 `tracks.md` `[R]` 并汇入 `.work/morning-digest.md`（禁自动归档）。
 - **「Review Fixes」TDD、大改分流与分级冷复验**：
-  - **先红后绿**：涉行为/契约/权限/状态机/可测交互须先红后绿并留红灯摘要（纯视觉/措辞/注释微调豁免；高危单提 `[red_lock]`；模糊反馈禁弱化 `spec.md`/锁测，仅明确改契约走 `[TEST_DISPUTE]` 触发 `[CONTRACT_MUTATION]`），
+  - **先红后绿**：涉行为/契约/权限/状态机/可测交互须先红后绿并留红灯摘要（纯视觉/措辞/注释微调与 `0`-caller 死桩删除豁免；高危单提 `[red_lock]`；模糊反馈禁弱化 `spec.md`/锁测，明确改契约走 `[TEST_DISPUTE]` 触发 `[CONTRACT_MUTATION]`），
     独立提交不 `--amend`；**分档纪律**：审前自治收尾与审后 `Review Fixes`（`<=2` 轮且非安全/非并发/未改 `[red_lock]` 契约）的常规 `fixer` 默认走 `Fast 默认`（多模块复杂耦合或首轮未收敛升 `Fast 深度`），仅同错连修 2 轮未果或触及高危/契约变更才升 `Judge`。多栈并行 `fixer` 仅限经 `/swarm` `share` + `integrator merge-wave` 调度（禁共写 `inherit`）。
   - **大改防偷渡**：超原 `spec.md` 大改建议先归档再开短轨；原 `spec.md` 欠账禁正常归档（追加 Phase 切回 `kratos-work`，或 `Superseded` 结转且 `product.md` 禁写未达标能力，或签字削范围）。
     累计 `> 2` 轮或 `> 10` 文件（`verify_scope.py --review-fix` 报非阻塞 `REFLOW_REQUIRED`）时提示回流 `kratos-work` 或另开后续轨。
-  - **分级冷复验**：`fixer` 只跑复现与受影响模块快检；冷 `e2a-verifier`（按 `agy-models.md` 选档）亲跑 `verify_scope.py --repo . --base <track_base> --locks-from-plan <plan.md>` 核累计契约与锁测（**勿带 `--review-fix`**），另对报告所记审前 `<pre_fix_HEAD>` 单跑 `--base <pre_fix_HEAD> --review-fix` 查返工预算：
-    - **增量复验**：仅限审后单栈非核心小修（含单组件纯视觉/样式/文案微调且零状态/API/交互流变更）且累计 `<=2` 轮（冷复验默认走 `Fast 深度`）——即便直接重进 HITL-4 也仅跑受影响栈门禁（免 `L4`、免全栈重跑）；
-    - **全量复验**：其余修复（含首次进 HITL-4 前的自治收尾、累计跨栈、触核心/安全/并发/契约/`[red_lock]`/多组件或有状态交互、或 `>2` 轮；冷复验用 `Judge 常规`/`顶档`）重进 HITL-4 前跑 1 次全栈 `L0`–`L3`（涉用户可见多组件 UI/Web 或有状态交互变更补跑 `playtester`）。更新 `plan.md` 刷新报告停 HITL-4；豁免记 `git notes`。
+  - **分级冷复验**：`fixer` 跑复现与局部快检；冷 `e2a-verifier` 亲跑 `verify_scope.py --repo . --base <track_base> --locks-from-plan <plan.md>`（勿带 `--review-fix`），另对首审前 `<pre_fix_HEAD>` 单跑 `--review-fix` 累计计轮（分级条件与验章细则见 `e2a-verifier.md §2–§3`）：
+    - **增量复验**（审后 `Fast 深度`，首进 HITL-4 前保 `Judge 常规`）：单栈非核心小修且累计 `<=2` 轮，跑受影响栈当前 `HEAD` 门禁（禁复用旧章，免 `L4`）+ 累计 `verify_scope.py`；
+    - **全量复验**（`Judge 常规`/`顶档`）：其余（含 `[真 Bug]`/E2E/跨栈/核心/契约/`[red_lock]`/裁决或门禁脚本/有状态交互/`>2` 轮）跑全栈 `L0`–`L3`（涉多组件或有状态交互补 `playtester`）。更新 `plan.md` 停 HITL-4；豁免记 `git notes`。
 
 ## 3. 归档提纯与代谢（仅活跃 Track；须 HITL-4 另轮放行，细则见 `PROTOCOL.md §4.5`）
 1. **现状基座**：有实质变化才覆写 `product.md`（品味基线仅人类编辑）与 `tech-stack.md`；涉交互变更或定性 UB 更新 `journeys.md`。

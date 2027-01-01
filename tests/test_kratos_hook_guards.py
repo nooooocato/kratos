@@ -134,10 +134,12 @@ class KratosHookGuardTests(unittest.TestCase):
             self.assertIn("[Kratos Star]", out["overwrite"]["brief"])
             self.assertIn("[Kratos Stop-Loss]", out["overwrite"]["brief"])
 
-            # Pure-logic matrix via mod.dispatch() (M2: mentions_only=false, monitor-service, sharded tasks)
+            # Pure-logic matrix via mod.dispatch() (M2: mentions_only=false, benign monitor-like names, sharded tasks)
             for args in (
                 {"action": "add", "name": "coder-2", "model": "Gemini Helium (High)", "brief": "Use swarm_wait(mentions_only=false)."},
                 {"action": "add", "name": "monitor-service", "model": "Gemini Helium (High)", "brief": "Fix monitor service bug."},
+                {"action": "add", "name": "perf-monitor", "model": "Gemini Helium (High)", "brief": "Profile perf monitor."},
+                {"action": "add", "name": "monitor_api", "model": "Gemini Helium (High)", "brief": "Update monitor API."},
                 {"action": "add", "name": "coder", "model": "Gemini Helium (High)", "tasks": ["Shard A", "Shard B"]},
             ):
                 out_m = mod.dispatch({
@@ -196,14 +198,24 @@ class KratosHookGuardTests(unittest.TestCase):
                     })
                     self.assertEqual(out3, {}, extra)
 
-                # Retired monitor is NO LONGER exempt from model check
-                for mon_name in ("monitor", "monitor-1"):
+                # Retired monitor variants are HARD-DENIED even with explicit model or fork (overrides built-in swarm_monitor)
+                for mon_args in (
+                    {"action": "add", "name": "monitor", "brief": "Run timer."},
+                    {"action": "add", "name": "monitor-1", "brief": "Run timer."},
+                    {"action": "add", "name": "monitor_1", "model": "Gemini Helium (High)", "brief": "Run timer."},
+                    {"action": "add", "name": "monitor1", "model": "Gemini Helium (High)", "brief": "Run timer."},
+                    {"action": "add", "name": "swarm_monitor", "model": "Gemini Helium (High)", "brief": "Run timer."},
+                    {"action": "add", "name": "swarm-monitor", "model": "Gemini Helium (High)", "brief": "Run timer."},
+                    {"action": "add", "name": "MONITOR", "model": "Gemini Helium (High)", "brief": "Run timer."},
+                    {"action": "add", "name": "monitor-2", "fork": "coordinator", "brief": "Run timer."},
+                ):
                     out_mon = mod.dispatch({
                         "hookEventName": "PreToolUse",
                         "cwd": str(ws),
-                        "toolCall": {"name": "swarm", "args": {"action": "add", "name": mon_name, "brief": "Run timer."}},
+                        "toolCall": {"name": "swarm", "args": mon_args},
                     })
-                    self.assertEqual(out_mon.get("decision"), "deny", mon_name)
+                    self.assertEqual(out_mon.get("decision"), "deny", mon_args)
+                    self.assertIn("retired", out_mon.get("reason", "").lower(), mon_args)
 
     def test_swarm_add_fast_cli_detection_dedup_exempt_and_390k_gentle_root_odometer(self) -> None:
         mod = load_hook_module("kratos_hook_fast_mod")
