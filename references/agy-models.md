@@ -21,7 +21,7 @@
   - **两项豁免**：`swarm(fork)` 豁免缺省 `model` 保 KV 缓存；`invoke_subagent(TypeName="browser")` 豁免 `Model="flash"`（仅限普通网页浏览，**严禁用 `browser` 替代 Judge 档 `playtester.md`**）。
   - 日常一律在 **Gemini** 内显式选档，未经点名不动 Claude；开 `/swarm` 须经同意并亮明 `分片/裁判 → 档位` 及红锁分流。
 - **1. Fast 档（Fast 默认：`Gemini Helium (High)`；Fast 深度：`Gemini Helium (XHigh)`，按需不默认）**：
-  - **`Fast 默认`（`High`）**：**常规清晰规格整 Phase 单写手（`invoke_subagent(self)` 继承 `agy-fast` MCP）**、`recon`、**全部 `integrator`**（2-Bounce 复杂分诊升 `Judge 常规`）、正交写手、单模块 `skeleton`、常规 `Review Fixes` `fixer`、套路 E2E、**非高危清晰 `spec` `red-tester`**。
+  - **`Fast 默认`（`High`）**：**常规清晰规格整 Phase 单写手（`invoke_subagent(self)` 继承 `agy-fast` MCP）**、`recon`、**全部 `integrator`**（2-Bounce 复杂分诊升 `Judge 常规`）、正交写手、单模块 `skeleton`、常规 `Review Fixes` `fixer`、套路 E2E、独立手测清单、**非高危清晰 `spec` `red-tester`**。
   - **`Fast 深度`（`XHigh`，按需）**：跨 `>=3` 模块清晰规格整 Phase 单写手、多模块 `skeleton`、首轮未收敛 `fixer`、**非高危且 Fast 写手中间 Phase `e2a-verifier`**、审后单栈增量 `Review Fixes` 冷复验。
   - **复用与升档**：同 Phase 空闲 `<10m` 可复用热缓存；连卡 2 轮或触高危/模糊规格时保留已绿提交、仅弃脏改动（先核 `toolsmith`）再升 `Judge 常规`（禁跨模型指导；写手升 Judge 时冷验同步升 `Judge 常规`）。
 - **2. Judge 档（Judge 常规：`Gemini Neon (High)`；Judge 顶档：`Gemini Neon (XHigh)`）**：

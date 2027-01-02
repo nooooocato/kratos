@@ -32,12 +32,13 @@ description: >-
 - **审前零分叉自治收尾**（仅活跃 Track Final Phase；无活跃轨默认严格只读；“仅审不改”或 `Blocked` 跳过）：
   - 进 HITL-4 前，对冷审/试吃抓出的**本轨零取舍确定性手尾**（实现 Bug、`0`-caller 死桩、漏断言、`[真 Bug]`），走 `Review Fixes` 独立提交收净并冷复验（上限 2 轮，未收敛交拍板；`[真 Bug]` 补 E2E 断言）；
   - **禁改契约、`product.md` 品味、`spec.md` 边界、分叉、锁测、轨外码或 `[未定义 UB]`/`[体验摩擦]`**。
+- **人类手测清单 Artifact（按 `PROTOCOL.md §4.4` 主动交付；不替代试吃硬门禁，缺 `L0`/`L1` 判 `Blocked` 跳过）**：主控传唯一目标路径——已跑最新 `playtester` 覆当前交互改动直用其 `manual-verify-<track_id>.md`；否则（含涉交互/感知 `Review Fixes` 未重跑 `playtester`，禁复用修前旧单）派零源码只读 `Fast 默认`（`invoke_subagent` `research`，按 `agy-models.md`）仅读 `spec.md`、`journeys.md` 与透传冷 `e2a-verifier` 盲区/已覆摘要、入口及未结 `[未定义 UB]`/`[体验摩擦]` 摘要，主线原样落盘禁改写。
 - **两层汇报**：同会话降级置顶 `[DEGRADED: same-session review]` / `[DEGRADED: same-session red tests]`；SHA、退出码、命令与详报路径下沉附录。
   - **顶层 · 人话拍板面（10 秒看懂拍板）**：
     1. **结论与变化**：标 `Pass` / `Fail` / `Blocked`——未豁免缺陷、`[真 Bug]`、未决分叉或 `[CONTRACT_MUTATION]` 必 `Fail`；
        **交互试吃硬门禁**：涉用户可见 GUI/桌面/Web 或多步有状态交互的活跃 Track（含 HITL-4 后涉此类交互修复；单步无状态 CLI/API 由 `L3` 覆盖）未签试吃放弃清单且未跑 `playtester`（含 `SKIPPED`）时，**严禁输出裸 `Pass`**，判 `Blocked（待补黑盒试吃或人类签免）`（已签免标 `Pass（未试吃：已签放弃清单）`）；仅未约定 `[未定义 UB]`/`[体验摩擦]` 不阻断 `Pass`。简述变了什么、删/放弃了什么、收尾修了什么。
     2. **阻断与契约核对**：残留缺陷/卡点（无写 0）；若触发 `[CONTRACT_MUTATION]` 必须并列 `spec.md` 改前→改后与松动 `[red_lock]`，未经亲核禁归档。
-    3. **拍板项与盲区（物理分开）**：设计分叉与 `[未定义 UB]` 用真实场景讲清后果与推荐；试吃 `[体验摩擦]` 单列明示非 Bug；按 `PROTOCOL.md §5` 实报盲区（已签免或无活跃轨未跑试吃附 1 句原因）。
+    3. **拍板项、盲区与手测入口（物理分开）**：设计分叉与 `[未定义 UB]` 用真实场景讲清后果与推荐；试吃 `[体验摩擦]` 单列明示非 Bug；按 `PROTOCOL.md §5` 实报盲区（已签免或无活跃轨未跑试吃附 1 句原因）；有手测直挂 `manual-verify-<track_id>.md` 链接，纯机验明写「人工手测：无」。
     4. **下一步选项**：给出处置选项（含待拍板或 `[CONTRACT_MUTATION]` 时提醒显式表态，禁裸「放行归档」）。
   - **下沉 · 审计附录**：门禁与冷验总览、自治收尾明账（发现→SHA→冷复验）、证据（`HEAD` SHA、命令/退出码、脱敏路径）、缺陷 `file:line`、轨外 `BACKLOG` 候选、归档代谢项与候选毕业 Skill。
 - **硬停顿（HITL-4）**：

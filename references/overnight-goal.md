@@ -10,8 +10,8 @@
 
 ## 2. 独立分支施工与 `[R]` 停泊
 - 每条已签轨独跑 `kratos/track/<id>` 分支与 `.work/<track_id>/` 目录。
-- 若该轨签了需前置手测的 `L3` 放弃清单，在 Final Phase 冷验 + `[checkpoint]` 后即停泊晨报。
-- 其余轨过全轨冷 6 轴审后，须在 `kratos/track/<id>` 洁净提交 `tracks.md` `[R]` 与 `plan.md` 再切回 `base_branch`（若紧接已放行的依赖轨，可直接从该分支切新轨），并追加单页摘要至 `.work/morning-digest.md`（**禁自动归档或覆写共享 `product.md`/`tech-stack.md`**）。
+- 若该轨签了需前置手测的 `L3` 放弃清单，在 Final Phase 冷验 + `[checkpoint]` 并落盘 `manual-verify-<track_id>.md` 后即停泊晨报（附清单路径）。
+- 其余轨过全轨冷 6 轴审后，须在 `kratos/track/<id>` 洁净提交 `tracks.md` `[R]` 与 `plan.md` 再切回 `base_branch`（若紧接已放行的依赖轨，可直接从该分支切新轨），并追加单页摘要（含手测清单路径若有）至 `.work/morning-digest.md`（**禁自动归档或覆写共享 `product.md`/`tech-stack.md`**）。
 
 ## 3. 依赖链放行与续跑边界
 - 依赖链仅当前轨洁净 `Pass` 且零未决分叉/`[CONTRACT_MUTATION]`/`[未定义 UB]` 时，方可从该分支继续起下一条依赖轨；否则阻断后继并留晨报拍板。

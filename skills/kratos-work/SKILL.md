@@ -44,5 +44,5 @@ description: >-
    - 通过后取**最后已验代码 commit** 的 7 位 SHA，在 `plan.md` 补交接快照、证据锚点与 `[checkpoint: <sha>]` 并单独提交 `plan.md`（**严禁 `--amend` 已验代码 commit**）。默认推进下一 Phase（高上下文仅作 UI 成本提示，不停等、不阻断 `/goal`）。
 2. **Final Phase**：
    - 默认直接切入 `kratos-review` 完成全轨冷 6 轴审并停等人类签字（**严禁自动归档**）。
-   - 若签了 `L3` 放弃清单或要求前置手测，先过中间 Phase 冷验与 `[checkpoint]` 交人类手测（过夜 `/goal` 按 `overnight-goal.md` 停泊）；
+   - 若签了 `L3` 放弃清单或要求前置手测，先过中间 Phase 冷验与 `[checkpoint]`，并按 `PROTOCOL.md §4.4` 派零源码只读 `Fast 默认`（喂 `spec.md`/豁免、`journeys.md`、冷验盲区与入口，重测按需刷新）落盘 `manual-verify-<track_id>.md` 后交人类手测（过夜 `/goal` 按 `overnight-goal.md` 停泊）；
     打回 Bug 在 `plan.md` 追加修复项走原子提交并刷新 `[checkpoint]`，**复测确认（或经同意合并至 HITL-4）后再切入 `kratos-review`**。
