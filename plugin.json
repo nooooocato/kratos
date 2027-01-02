@@ -1,5 +1,5 @@
 {
   "name": "kratos",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "description": "Anti-flip-flop, taste-calibrated engineering workflow plugin with a portable repo micro-kernel, zero-wordlist Git drift radar, Spike-vs-Track isolation, and cold 6-axis review."
 }
